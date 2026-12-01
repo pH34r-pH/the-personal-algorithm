@@ -58,6 +58,9 @@ HISTORY_OR_DERIVED_PREFIXES = (
     "docs/prior-art.md",
 )
 BROKEN_LINK_FIXTURE = Path("tests/fixtures/documentation-hygiene/broken-link.md")
+# The living specification keeps each feature's plan, test contract and task list under
+# build/<feature>/; nothing else may live in a build directory.
+SPEC_BUILD = re.compile(r"^build/[a-z0-9]+(?:-[a-z0-9]+)*/(?:plan|tests|tasks)\.md$")
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -134,7 +137,7 @@ def validate_paths(entries: Iterable[tuple[str, str, bool]]) -> list[str]:
         path_obj = Path(path)
         if path_obj.name in TEMP_FILENAMES or path_obj.suffix.lower() in TEMP_SUFFIXES:
             errors.append(f"{status}: new path has a temporary filename or suffix: {path}")
-        if any(part in ARTIFACT_SEGMENTS for part in path_obj.parts):
+        if any(part in ARTIFACT_SEGMENTS for part in path_obj.parts) and not SPEC_BUILD.fullmatch(path):
             errors.append(f"{status}: new path is inside a cache/temp/build artifact directory: {path}")
         if is_markdown(path) and is_living_doc(path) and ISSUE_ONLY.fullmatch(path_obj.stem):
             errors.append(f"{status}: new living documentation path has no descriptive name: {path}")
@@ -229,6 +232,33 @@ def _assert_derived_products(repo: Path, first: str) -> None:
         raise AssertionError(f"derived cache was not rejected: {errors!r}")
 
 
+def _assert_specification_build_paths(repo: Path, first: str) -> None:
+    allowed = [repo / "build" / "feature-one" / f"{name}.md" for name in ("plan", "tests", "tasks")]
+    for path in allowed:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Specification record\n", encoding="utf-8")
+    commit(repo, "specification records")
+    _, errors = run_check(repo, first, "HEAD")
+    if errors:
+        raise AssertionError(f"specification build records were rejected: {errors!r}")
+    rejected = [
+        repo / "build" / "feature-one" / "notes.md", repo / "build" / "feature-one" / "plan.json",
+        repo / "build" / "feature-one" / "deep" / "plan.md", repo / "build" / "Feature_One" / "plan.md",
+        repo / "build" / "plan.md", repo / "other" / "build" / "feature-one" / "plan.md",
+    ]
+    for path in rejected:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Not a specification record\n", encoding="utf-8")
+    commit(repo, "other build paths")
+    _, errors = run_check(repo, first, "HEAD")
+    for path in rejected:
+        relative = path.relative_to(repo).as_posix()
+        if not any(error.endswith(relative) for error in errors):
+            raise AssertionError(f"{relative} was not rejected: {errors!r}")
+    subprocess.run(["git", "-C", str(repo), "rm", "-rq", "build", "other"], check=True)
+    commit(repo, "remove build paths")
+
+
 def _assert_rejections(repo: Path, first: str) -> None:
     (repo / TEST_LIVING_DIRECTORY / "issue-123.md").write_text("# Bad name\n", encoding="utf-8")
     (repo / "evidence" / "2026" / "cache").mkdir(parents=True)
@@ -269,6 +299,7 @@ def self_test(root: Path) -> None:
         first = git(repo, "rev-parse", "HEAD").decode().strip()
         _assert_code_only(repo, first)
         _assert_rename_and_numeric_evidence(repo, first)
+        _assert_specification_build_paths(repo, first)
         _assert_rejections(repo, first)
         _assert_control_path(repo, first)
 

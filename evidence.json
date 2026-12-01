@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "kind": "requirement-evidence",
+  "revision": "3dcfc187421550b8a275da18c6e592ca94b50f76",
+  "features": [
+    "reference-ranking"
+  ],
+  "cases": {
+    "RR-001": {
+      "requirements": [
+        "reference-ranking#RR-FR-001",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-002": {
+      "requirements": [
+        "reference-ranking#RR-FR-002",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-003": {
+      "requirements": [
+        "reference-ranking#RR-FR-003",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-004": {
+      "requirements": [
+        "reference-ranking#RR-FR-004",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-005": {
+      "requirements": [
+        "reference-ranking#RR-FR-005",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-006": {
+      "requirements": [
+        "reference-ranking#RR-FR-006",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-007": {
+      "requirements": [
+        "reference-ranking#RR-FR-007",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-008": {
+      "requirements": [
+        "reference-ranking#RR-FR-008",
+        "reference-ranking#RR-SC-001"
+      ]
+    },
+    "RR-009": {
+      "requirements": [
+        "reference-ranking#RR-FR-009",
+        "reference-ranking#RR-SC-001"
+      ]
+    }
+  },
+  "tasks": {},
+  "results": null
+}

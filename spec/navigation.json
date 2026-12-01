@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "items": [
+    {
+      "label": "Overview",
+      "document": "the-personal-algorithm/overview"
+    },
+    {
+      "label": "Reference ranking",
+      "document": "the-personal-algorithm/reference-ranking"
+    }
+  ]
+}

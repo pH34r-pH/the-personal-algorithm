@@ -53,6 +53,10 @@ evidence documents are retained history; label a behavior superseded only when c
 source and tests prove the replacement. Documentation CI selects the living surface and
 explicitly leaves those historical records out.
 
+## Living specification
+
+Features mapped into the living [Specified Development](https://github.com/pH34r-pH/specified-development) layout keep their behavior in `spec/features/<feature>/index.md`, written in present tense, with `build/<feature>/plan.md` and `tests.md` beside it and `onboarding.json` recording the mapping. Today only [`reference-ranking`](spec/features/reference-ranking/index.md) (the reference ranker in `src/personal_algorithm/ranking.py` and the core records in `models.py`) is mapped; every other area keeps its existing documentation, code and tests as authority. Change mapped behavior spec-first: edit the living specification, then the plan and test contract, then a failing test, then the code.
+
 ## Where to change things
 
 - Change composition or storage/auth behavior in `src/personal_algorithm/` and add a

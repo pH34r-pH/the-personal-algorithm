@@ -1,5 +1,7 @@
 # Architecture
 
+[Work through a ranking and replay it in memory](architecture-guide.md)
+
 ## Boundary
 
 The Personal Algorithm is a single-user recommendation control plane. It discovers candidate objects from independently implemented sources, ranks them under an explicit user-owned policy, presents an explanation with every ranking, and records semantically meaningful feedback.

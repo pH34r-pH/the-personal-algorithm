@@ -14,6 +14,8 @@ The Personal Algorithm is an open, self-hosted recommendation and discovery syst
 
 > Platforms may supply content. They do not have to own the final ranking policy.
 
+[Rank two articles offline, explain the scores and reverse the order](docs/architecture-guide.md)
+
 ## Why this exists
 
 Most recommendation systems combine acquisition, ranking, feedback, and business objectives behind one opaque interface. This project separates them. A useful instance should be able to ingest permitted sources, rank candidates deterministically under a versioned policy, show why each item received its score, record semantic feedback, and keep personal state inside the deployment boundary.

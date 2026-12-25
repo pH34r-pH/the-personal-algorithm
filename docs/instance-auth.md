@@ -12,7 +12,7 @@ Production uses the platform-provided header:
 X-MS-CLIENT-PRINCIPAL-ID
 ```
 
-Azure Container Apps authentication supplies authenticated principal metadata to the container. The public root and health endpoint may remain anonymous, while private UI routes send unauthenticated browser requests through `/.auth/login/aad` and private API routes fail closed with 401/403.
+Azure Container Apps authentication supplies authenticated principal metadata to the container. The public root, health endpoint and `/s/{slug}` previews may remain anonymous, while private UI routes send unauthenticated browser requests through `/.auth/login/aad` and private API routes fail closed with 401/403.
 
 The application compares the header with the owner ID. Azure Easy Auth authenticates
 the session, strips caller-supplied identity headers, and supplies its own authenticated
@@ -39,12 +39,25 @@ ingress and its handling of untrusted headers require the deployment checks abov
 
 ## Separation from provider OAuth
 
-Entra authentication answers **who may use this Personal Algorithm instance**.
+Entra authentication controls access to the hosted instance. A separate OAuth
+grant authorizes an account at Google, X, GitHub or Spotify. A browser sign-in
+may help the owner approve a grant. It gives the server no access by itself.
 
-GitHub OAuth/App credentials answer **which GitHub account/data the instance may access**.
-
-These are independent trust boundaries.
+For [My feeds](ui.md#my-feeds), Edge handles the signed-in session. The
+extension requests optional access per provider host and checks only fixed
+home pages after a click in the local TPA tab. It does not read cookies,
+login fields or messages. The extension submits recognized previews through
+the same-origin local endpoint. Hosted instances do not expose that endpoint.
 
 ## Scope
 
-This milestone protects private routes. It intentionally does not implement passwords, multiple owners, delegated administration, or public sharing inside the application.
+Only the owner can create, pin and revoke shares or change the public profile.
+The [local launcher](application.md#start-and-verification) trusts a single user's
+loopback machine. It ignores supplied identity headers, checks the peer, Host,
+Origin and browser fetch metadata, and disables proxy header handling.
+For a [configured local provider](application.md#local-social-connections), the
+cross-site exception is a top-level GET navigation to the exact loopback
+callback with a code and state. OAuth checks expiring, single-use state against
+the callback and uses PKCE. The local launcher keeps this state, connections
+and tokens in memory for the life of the process.
+Do not proxy or publicly expose this development launcher.

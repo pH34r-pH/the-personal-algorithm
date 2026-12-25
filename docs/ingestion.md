@@ -26,6 +26,30 @@ separately when a caller confirms which candidates were shown together.
 
 The function does not own scheduling, credentials, UI state, or policy editing. Those remain separate concerns.
 
+## Private feed intake
+
+An owner-requested [account view](sources.md#account-views) replaces the
+current selection in one SQLite transaction. Successful sites supply the
+new membership and order. Sites with no readable posts contribute nothing.
+An empty or invalid build leaves the previous selection intact. Existing
+cards keep their original metadata. Earlier candidates, votes, saves and
+ranking records persist in the private database across builds. Unchecking
+a site or removing the extension does not erase them.
+
+The [private feed](ui.md) accepts a single link or a validated list. Each batch
+commits together. Following a public source stores its identifier and an optional
+topic with the initial candidates. Refresh handles each source separately and
+reports failed sources while keeping previous records. The YouTube timer uses
+`POST /feed/refresh?youtube_only=true`. [X reads](sources.md#x-following-timeline)
+require a separate request. The server runs no polling job.
+
+Re-fetching a known post preserves its original discovery time. The
+[Edge inbox](ui.md#send-a-post-from-edge) inserts only new IDs, so sending a
+link cannot overwrite richer metadata. A visible feed tab outside Saved checks
+the local insertion marker every 12 seconds and on focus or return. When the
+marker changes, it requests a new mixed run and replaces only the cards after
+the current position. This check reads local data without contacting providers.
+
 ## Local message evidence
 
 The archive uploader accepts structured Pixel message JSONL with the `messages` provider

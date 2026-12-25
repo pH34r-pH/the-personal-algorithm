@@ -84,6 +84,55 @@ Explicit feedback is distinguished from future implicit telemetry.
 Feedback can supply an `impression_id`. The associated impression must have
 included that candidate at or before the feedback timestamp.
 
+## Feed presentation and publication
+
+`POST /feed/run` selects up to 500 candidates. The latest account view takes
+priority, followed by the 20 most recently discovered per source, then the
+remaining cards by discovery time. Saved limits this pool to saved cards.
+TPA skips invalid links and collapses identical cleaned URLs. Each card keeps
+its 1-based `reference_position` and explanation from the stored run.
+
+The [personal score](../src/personal_algorithm/taste.py) starts with the
+reference score. It uses up to 500 nonzero ratings ordered by the associated
+impression time, newest first. It excludes the card's own rating. Each other
+rated post counts once in the strongest matching group, ordered by creator
+on the same platform (0.20), topic (0.10), then broad channel (0.06). A
+group adds `weight × (likes − dislikes) / (likes + dislikes + 1)`. A current
+account view adds `0.04 / √provider_position` using the 1-based position among
+recognized cards on that page. The response includes `personal_score` and
+`personal_reasons`. Ties keep reference order.
+
+The mixer considers the highest-ranked remaining card from each source.
+A card qualifies if it trails the overall leader by at most 0.15 personal score points
+and is at most 72 hours older, using publication time or discovery time when
+unavailable. It favors a different creator name, then the least recently shown
+source, then the personalized rank. TPA mixes the latest account selection
+independently into `view_order`, a list of card IDs. The browser applies
+rating groups and swipe preferences after mixing.
+
+The owner API records a shown card with `POST /feed/seen`. A save is an
+impression-linked interaction. A global rating is separate mutable state keyed by
+candidate ID, with a matching impression and a value of −1, 0 or 1. A horizontal
+swipe influences only the in-memory queue. Neither action rewrites a frozen run.
+
+A share owns its destination, title and public note. A random short code identifies
+that snapshot. A slot is absent or unique from 1 through 8. Profile changes apply
+to all previews. There is no public join to private candidate or event data.
+
+## Private Social endpoints
+
+The following routes require the instance owner. Send same-origin JSON for writes.
+
+| Route | Request and result |
+| --- | --- |
+| `POST /feed/views` | Local launcher only. A `sources` object maps 1–4 of `youtube`, `tiktok`, `instagram` and `twitter` to 1–20 ordered previews each. Each has a direct HTTPS `url` (512 characters maximum), optional `title` (220) and optional `author` (100). Returns the distinct card `count`. [Replacement and retention](ingestion.md#private-feed-intake) |
+| `GET /feed/accounts` | Returns `configured` and `connected` flags for `google` and `x`. No live provider check. |
+| `GET /youtube/choices` | Optional `cursor` requests one subscription page using the Google read grant. Returns `subscriptions` with `channel_id` and `title`, plus the next `cursor` or null. |
+| `POST /youtube/choices` | Accepts `{"text":"..."}` for a [Takeout preview](sources.md#public-accounts). Returns the same shape with a null cursor. Neither preview persists choices. |
+| `POST /feed/inbox` | Accepts only `{"url":"https://..."}` for a supported direct post. Returns `count` of 1 for an insert or 0 for an existing card. |
+| `POST /feed/x` | Requires `{"use_api_credits":true}` and an authorized X connection. Returns the number of eligible posts as `count`. |
+| `GET /feed/revision` | Returns the current candidate insertion marker as `revision`. Changes to existing rows alone leave it unchanged. |
+
 ## Boundary rules
 
 - timestamps must carry a timezone;

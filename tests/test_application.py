@@ -218,6 +218,10 @@ def test_composed_private_route_matrix_has_no_rejected_side_effects(tmp_path):
     public = {"/", "/health"}
     denied = set()
     for path, operations in client.app.openapi()["paths"].items():
+        if path == "/s/{slug}":
+            assert set(operations) == {"get"}
+            assert client.get("/s/no-such-share").status_code == 404
+            continue
         if path in public:
             assert set(operations) == {"get"}
             assert client.get(path).status_code == 200

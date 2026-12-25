@@ -1,0 +1,246 @@
+<main class="desk">
+  <header>
+    <a class="brand" href="/app/"><span class="mark"></span><span>The Personal<br>Algorithm</span></a>
+    <nav><button id="sources">Sources</button><button id="tune">Tune</button>
+    <button id="refresh" aria-label="Refresh feeds" title="Refresh feeds">↻</button></nav>
+  </header>
+  <nav class="rail" aria-label="Feeds">
+    <button id="mix" data-channel="" aria-pressed="true">Mix</button>
+    <button id="social" data-channel="social" aria-pressed="false" title="YouTube, TikTok, Instagram and X">Social</button>
+    <button data-channel="comedy">Comedy</button>
+    <button data-channel="politics">Politics</button>
+    <button data-channel="science">Science</button>
+    <button data-channel="tech">Tech</button>
+  </nav>
+  <section id="empty" hidden>
+    <div class="art"><strong>01–∞</strong></div>
+    <small>Your private feed</small><h1 id="emptyTitle">Start with a favorite.</h1>
+    <p id="invitation">Follow a public source or add links from your apps.</p>
+    <button id="starter" class="primary"></button>
+    <div class="actions"><button data-open="sourcePanel">Choose sources</button>
+      <button data-open="addPanel">Add links</button></div>
+    <a href="/app/library">Import archives &amp; manage accounts ↗</a>
+  </section>
+  <section id="noSaved" hidden><h1>No saves yet.</h1><p>Save a card to revisit it here.</p></section>
+  <section id="deck" hidden aria-label="Ranked feed">
+    <article id="card">
+      <div id="media" class="cover"></div>
+      <div class="byline"><small id="source"></small><small id="position"></small></div>
+      <div id="story" aria-live="polite">
+        <small id="author"></small>
+        <h1><a id="original" target="_blank" rel="noopener noreferrer"></a></h1>
+        <button id="summary"></button>
+        <button id="why">Why this?</button>
+      </div>
+      <div class="controls">
+        <button id="like" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M12 21 3.4 12.5C-2.2 6.2 6.2-1.2 12 5.4 17.8-1.2 26.2 6.2 20.6 12.5Z"/></svg>
+          <span id="likeLabel">Like</span></button>
+        <button id="dislike" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M18 13V3H6.5a2 2 0 0 0-2 1.4l-2.2 7A2 2 0 0 0 4.2 14H10l-1 5a2.4 2.4 0 0 0 4.3 1.7L18 13Zm0-10h4v10h-4"/></svg>
+          Dislike</button>
+        <button data-kind="saved">
+          <svg viewBox="0 0 24 24"><path d="M5 3H19V22L12 17 5 22Z"/></svg>Save</button>
+        <button id="share">
+          <svg viewBox="0 0 24 24"><path d="M22 10 13 2v5C5 7 2 12 2 21c3-5 6-7 11-7v5Z"/></svg>Share</button>
+      </div>
+      <output id="gesture" hidden></output>
+    </article>
+    <div class="pager">
+      <button id="less" aria-label="Less like this">← Less</button>
+      <button id="prev" aria-label="Previous card">↑</button>
+      <button id="next" aria-label="Next card">↓</button>
+      <button id="more" aria-label="More like this">More →</button>
+    </div>
+  </section>
+  <footer>
+    <button id="homeFeed" aria-pressed="true">Feed</button>
+    <button id="saved">Saved</button>
+    <button id="myFeeds" class="primary" data-open="viewsPanel">My feeds</button>
+    <button id="manage">My page</button>
+    <button id="wrap">Share link</button>
+  </footer>
+</main>
+<dialog id="viewsPanel">
+  <small>For You · Account views</small>
+  <h2>My feeds</h2>
+  <p>Choose the home pages to open together. TPA ranks the posts they show using your ratings.</p>
+  <div id="viewChoices">
+    <label class="source-choice"><input type="checkbox" id="view-youtube">
+      <span>YouTube<small>Home</small></span><span id="result-youtube"></span></label>
+    <label class="source-choice"><input type="checkbox" id="view-tiktok">
+      <span>TikTok<small>For You</small></span><span id="result-tiktok"></span></label>
+    <label class="source-choice"><input type="checkbox" id="view-instagram">
+      <span>Instagram<small>Home</small></span><span id="result-instagram"></span></label>
+    <label class="source-choice"><input type="checkbox" id="view-twitter">
+      <span>X / Twitter<small>Home</small></span><span id="result-twitter"></span></label>
+  </div>
+  <p id="viewStatus" role="status"></p>
+  <label id="inlineChoice" class="check" hidden>
+    <input type="checkbox" id="inlinePosts" autocomplete="off">
+    <span>Open media as I swipe <small>May play sound and register views</small></span>
+  </label>
+  <button class="primary" id="buildViews" disabled>Build my feed</button>
+  <section id="viewSetup">
+    <h3>One-time setup in Edge</h3>
+    <p>In your signed-in profile, open <b>edge://extensions</b>, enable Developer mode and choose
+      <b>Load unpacked</b>. Select the project's <b>edge</b> folder, then reload TPA.</p>
+    <button id="reloadApp">Reload TPA</button>
+  </section>
+  <p id="viewNotice">Each check opens temporary Edge tabs. Your local database keeps direct links, titles,
+    creators and order. Visits can affect recommendations. TPA sends no reactions from these views.</p>
+  <details><summary>What can TPA read?</summary>
+    <p>Edge asks for access to each selected site. TPA checks one rendered home page per site,
+      up to 20 posts, only when you ask. It doesn't read cookies, messages or login fields.</p>
+    <p>Use only where the service permits this access. Sign-in alone may not grant permission.
+      Personalized pages and in-app players can be restricted. A sign-in or verification prompt needs you.</p>
+    <p>Remove a site's permission in Edge extension settings to revoke access. Unchecking a site
+      skips it on the next request. Previous cards remain in Mix.</p>
+  </details>
+  <button data-open="accountsPanel">Subscriptions &amp; official connections</button>
+</dialog>
+<dialog id="readPanel"><h2 id="readTitle"></h2><p id="readText"></p>
+  <a id="readLink" target="_blank" rel="noopener noreferrer">Open original ↗</a></dialog>
+<dialog id="addPanel">
+  <h2>Add to feed</h2>
+  <form id="newLink">
+    <label>Link<input name="url" type="url" required placeholder="https://…"></label>
+    <label>Title <span>(optional)</span><input name="title" maxlength="300"></label>
+    <label>Description <span>(private)</span><textarea name="summary" maxlength="2000"></textarea></label>
+    <button class="primary">Add privately</button>
+  </form>
+  <details><summary>Import a list or export file</summary>
+    <form id="batch"><p>Up to 500 links or 2 MiB. Use one link per line, a CSV with a URL column,
+      or a supported saved-post list. Only selected links and text enter the feed.</p>
+      <label>Text, CSV, JSON or X likes file<input type="file" id="file" accept=".txt,.csv,.json,.js"></label>
+      <label>Or paste links<textarea name="text" rows="5"></textarea></label>
+      <button class="primary">Import privately</button>
+    </form>
+  </details>
+  <button id="addShare">Create a share page instead ↗</button>
+</dialog>
+<dialog id="sourcePanel">
+  <h2>Sources</h2>
+  <div class="actions"><button class="primary" data-open="viewsPanel">My feeds</button>
+    <button data-open="accountsPanel">Connections</button></div>
+  <p>For You ranks your latest account views. Mix includes all sources and earlier cards.</p>
+  <h3>Public channels</h3>
+  <p>Follow a public feed. Refresh brings in its recent posts.</p>
+  <form id="follow">
+    <label>Try a public account<select id="suggestions"><option value="">Choose your own</option></select></label>
+    <label>Platform<select name="kind"><option value="bluesky">Bluesky</option>
+      <option value="youtube">YouTube</option></select></label>
+    <label><span id="accountLabel">Bluesky handle</span>
+      <input name="identifier" required placeholder="name.bsky.social" maxlength="256" list="accounts">
+      <datalist id="accounts"></datalist></label>
+    <button class="primary">Follow &amp; fetch</button>
+  </form>
+  <h3>Following</h3><div id="following"></div>
+  <p>Removing a source stops future refreshes. Its existing cards stay in your feed.</p>
+  <p>You can also add links or selected exports from your apps.</p>
+  <div class="actions"><button id="add" data-open="addPanel">Add links</button><a href="/app/onboarding">Import archives ↗</a>
+    <a href="/app/connections">Connections ↗</a></div>
+</dialog>
+<dialog id="accountsPanel">
+  <h2>Connections</h2>
+  <p>Choose public uploads and authorized timelines here. For personalized recommendations use My feeds.</p>
+  <div class="actions"><button data-open="viewsPanel" class="primary">My feeds</button>
+    <button id="viewSocial">View feed</button></div>
+  <div class="account">
+    <h3>YouTube</h3><small id="youtubeStatus"></small>
+    <p>Choose subscriptions to follow here. The feed checks their public uploads.</p>
+    <a id="connectGoogle" hidden href="/app/connections">Connect Google ↗</a>
+    <button id="getChoices" hidden>Load subscriptions</button>
+    <label id="autoUploads" class="check"><input type="checkbox" id="watchUploads">
+      Check uploads every 15 minutes while this tab is visible</label>
+    <details id="takeout"><summary>Choose from Google Takeout</summary>
+      <label>YouTube subscriptions.csv · up to 2 MiB
+        <input id="takeoutCsv" type="file" accept=".csv"></label>
+      <button id="previewCsv">Preview channels</button>
+      <a href="https://takeout.google.com/" target="_blank" rel="noopener noreferrer">Get a copy ↗</a>
+    </details>
+    <div id="picker" hidden>
+      <label>Find a channel<input id="searchChoices" type="search" placeholder="Name or channel ID"></label>
+      <div id="choices"></div>
+      <button id="moreChoices" hidden>Next 50 from YouTube</button>
+      <button id="followChoices" class="primary">Follow selected</button>
+    </div>
+    <button id="manualChannel">Follow by channel ID</button>
+  </div>
+  <div class="account">
+    <h3>X / Twitter</h3><small id="xStatus"></small>
+    <p id="xInfo">An authorized connection can check your following timeline.</p>
+    <a id="connectX" hidden href="/connections/x/connect">Connect X ↗</a>
+    <button id="pullX" hidden>Read latest 25 · uses API credits</button>
+    <label id="autoX" class="check" hidden><input type="checkbox" id="watchX" autocomplete="off">
+      Use X API credits every 15 minutes while this tab is visible</label>
+  </div>
+  <details id="localSetup" hidden><summary>Enable Google or X sign-in</summary>
+    <p>Register a web client with the provider. Set its client ID and secret in the server environment
+      and restart. Local connections last until the next restart. Keep secrets out of this page.</p>
+    <p>For Google, enable YouTube Data API and set TPA_GOOGLE_CLIENT_ID and TPA_GOOGLE_CLIENT_SECRET.
+      Use <code>http://127.0.0.1:8000/connections/google/callback</code>.</p>
+    <p>For X, set TPA_X_CLIENT_ID and TPA_X_CLIENT_SECRET.
+      Use <code>http://127.0.0.1:8000/connections/x/callback</code>.</p>
+  </details>
+  <p id="syncStatus" role="status"></p>
+  <a href="/app/connections">Manage connections ↗</a>
+</dialog>
+<dialog id="tunePanel">
+  <h2>Tune your feed</h2>
+  <form id="muteForm">
+    <label>Hide from For You<input id="mutedTerms" type="text" maxlength="500" placeholder="Words, phrases or @creators"></label>
+    <p>Separate with commas. These filters stay in this browser.</p>
+    <button>Apply filters</button>
+  </form>
+  <h3>Source weights</h3>
+  <p id="weights"></p>
+  <form id="preferences"><div id="sliders"></div><button class="primary">Apply &amp; rerank</button></form>
+  <p>Ratings teach TPA which creators and topics to promote or avoid. For You gives unrated
+    posts priority. Mix keeps your likes first. Dislikes go last. Horizontal swipes steer
+    the next eight cards in this feed only.</p>
+  <a href="/app/library">Accounts &amp; archives ↗</a>
+</dialog>
+<dialog id="whyPanel">
+  <h2>Why this?</h2>
+  <div class="meta-rail rationale"><p id="reason"></p><div id="math"></div><p id="topics"></p></div>
+  <p id="order"></p><button data-open="tunePanel">Tune your feed</button>
+</dialog>
+<dialog id="sharePanel">
+  <h2>Share a link</h2>
+  <p id="localNotice" hidden>Local preview only. These shortlinks work on this computer while the app is running.</p>
+  <form id="publish">
+    <label>Destination<input name="url" type="url" required maxlength="4096" placeholder="https://…"></label>
+    <label>Preview title<input name="title" maxlength="300" placeholder="Defaults to the link title or path"></label>
+    <label>Public note<textarea name="note" maxlength="1000" placeholder="Why share this?"></textarea></label>
+    <label>Top 8 slot<select id="slot" name="slot"></select></label>
+    <p>Anyone with the shortlink can see the full destination, title and note. Check the URL for private details.
+    A pin also appears on your public page.</p>
+    <button class="primary">Create public shortlink</button>
+  </form>
+  <div id="receipt" hidden><p>Your share page is ready.</p>
+    <a id="short" target="_blank" rel="noopener"></a>
+    <div class="actions"><button class="primary" id="copy">Copy shortlink</button>
+    <button id="send">Share…</button></div>
+    <button data-open="managePanel">Manage shares &amp; pins</button>
+  </div>
+</dialog>
+<dialog id="managePanel">
+  <h2>My page</h2>
+  <div class="actions"><a href="/" target="_blank" rel="noopener">View public page ↗</a>
+    <button id="newShare" class="primary">+ Share a link</button></div>
+  <details><summary>Edit public profile</summary>
+    <form id="profile">
+      <label>Display name<input name="name" maxlength="60" required></label>
+      <label>Introduction<textarea name="bio" maxlength="200"></textarea></label>
+      <label>Theme<select name="theme"><option value="tomato">Tomato</option>
+        <option value="ocean">Ocean</option><option value="pine">Pine</option>
+        <option value="plum">Plum</option></select></label>
+      <button class="primary">Save public profile</button>
+    </form>
+  </details>
+  <h3>Top 8 &amp; shortlinks</h3>
+  <p>Unpinning keeps the shortlink live. Revoking takes it down.</p>
+  <div id="shares"></div>
+</dialog>
+<output id="status" role="status" hidden></output>

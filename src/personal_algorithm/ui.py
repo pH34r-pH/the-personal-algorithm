@@ -11,6 +11,8 @@ from fastapi.responses import HTMLResponse
 
 from .archive_importers import ARCHIVE_IMPORTERS, IMPORT_COVERAGE
 from .connections import ConnectionStore
+from .delegated_auth import YOUTUBE_LIKE_SCOPE
+from .feed import feed_page
 from .onboarding_status import onboarding_status
 from .provider_registry import ProviderRegistry
 from .providers import ProviderCapability
@@ -65,7 +67,9 @@ EXPORT_SOURCES = (
 def _home_router(archives, personal_event_count) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/", response_class=HTMLResponse)
+    router.add_api_route("/", feed_page, methods=["GET"], response_class=HTMLResponse)
+
+    @router.get("/library", response_class=HTMLResponse)
     def home() -> str:
         archive_count = len(archives.list()) if archives else 0
         event_count = personal_event_count() if personal_event_count else 0
@@ -78,7 +82,8 @@ def _home_router(archives, personal_event_count) -> APIRouter:
         <div><strong>{event_count}</strong><span>normalized events</span></div></div>
         <div class="hero-actions"><a class="button primary" href="/app/onboarding">Start / continue onboarding</a>
         <a class="button" href="/app/connections">Connections</a>
-        <a class="button" href="/youtube/">YouTube discovery</a></div></main>"""
+        <a class="button" href="/youtube/">YouTube discovery</a>
+        <a class="button" href="/app/">Back to feed</a></div></main>"""
         return _page("The Personal Algorithm", body)
 
     return router
@@ -172,16 +177,26 @@ def _connection_cards(registry: ProviderRegistry, connections: ConnectionStore) 
         )
         if connection:
             action = f'<span class="status">Connected as {escape(connection.account_label)}</span>'
+            if descriptor.id == "google":
+                action += ('<a class="button" href="/connections/google/connect">Reconnect Google</a>'
+                           '<button class="button" id="refreshGoogle">Refresh Google</button>')
             if ProviderCapability.HISTORY_IMPORT in descriptor.capabilities:
                 action += (
                     f'<button class="button" data-bootstrap="{escape(descriptor.id)}">'
                     "Import history</button>"
                 )
-        elif descriptor.id in {"github", "google", "spotify"}:
+            if descriptor.id == "x":
+                action += '<a class="button" href="/connections/x/connect">Reconnect X</a>'
+        elif descriptor.id in {"github", "google", "spotify", "x"}:
             action = (f'<a class="button" href="/connections/{escape(descriptor.id)}/connect">'
                       f'Connect {escape(descriptor.display_name)}</a>')
         else:
             action = '<span class="muted">Not configured yet</span>'
+        if descriptor.id == "google" and YOUTUBE_LIKE_SCOPE in descriptor.requested_scopes:
+            action += ("<p>YouTube likes are enabled. Connecting requests broader write access. "
+                       "The feed asks before sending a like.</p>")
+        if descriptor.id == "x":
+            action += "<p>Connecting and reading your following timeline may use X API credits.</p>"
         cards.append(
             f'<article><div><p class="eyebrow">{escape(descriptor.id.upper())}</p>'
             f'<h2>{escape(descriptor.display_name)}</h2><p>Declared capabilities: {escape(capabilities)}</p></div>'
@@ -196,6 +211,7 @@ def _connections_page_router(registry: ProviderRegistry, connections: Connection
     @router.get("/connections", response_class=HTMLResponse)
     def connection_page() -> str:
         body = """<main><a class="back" href="/app/onboarding">← Onboarding</a>
+        <a class="back" href="/app/">Back to feed</a>
         <p class="eyebrow">CONNECTED ACCOUNTS</p><h1>Connections</h1>
         <p class="lede">Saved connections do not prove that credentials are still valid.
         Continuous sync is not implemented. GitHub currently imports repository metadata;
@@ -325,6 +341,17 @@ document.querySelectorAll("[data-import-archive]").forEach(button => {
 
 def _bootstrap_script() -> str:
     return """<script>
+document.querySelector("#refreshGoogle")?.addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const result = await fetch("/connections/google/refresh", {method:"POST"});
+    if (!result.ok) throw Error();
+    document.querySelector("#progress").textContent = "Google refreshed.";
+  } catch {
+    document.querySelector("#progress").textContent = "Refresh failed. Reconnect Google.";
+  } finally { button.disabled = false; }
+});
 async function runBootstrap(provider) {
   const progress = document.querySelector("#progress");
   try {

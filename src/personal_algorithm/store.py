@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -141,6 +142,40 @@ CREATE TABLE IF NOT EXISTS interaction_impressions (
     impression_id TEXT NOT NULL,
     candidate_id TEXT NOT NULL,
     FOREIGN KEY (impression_id, candidate_id) REFERENCES impression_items(impression_id, candidate_id)
+);
+
+CREATE TABLE IF NOT EXISTS feed_sources (
+    kind TEXT NOT NULL,
+    identifier TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    PRIMARY KEY (kind, identifier)
+);
+
+CREATE TABLE IF NOT EXISTS feed_ratings (
+    candidate_id TEXT PRIMARY KEY,
+    impression_id TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK (rating IN (-1, 0, 1)),
+    FOREIGN KEY (impression_id, candidate_id) REFERENCES impression_items(impression_id, candidate_id)
+);
+
+CREATE TABLE IF NOT EXISTS feed_settings (
+    name TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_view (
+    candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
+    position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 20),
+    viewed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shares (
+    slug TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    note TEXT NOT NULL,
+    slot INTEGER UNIQUE CHECK (slot BETWEEN 1 AND 8),
+    UNIQUE(url, title, note)
 );
 """
 
@@ -451,8 +486,157 @@ class Store:
         self._upsert_candidate(self.connection, candidate)
         self.connection.commit()
 
+    def add_to_feed(self, candidates, *, subscription: tuple[str, str, str] | None = None,
+                    new_only: bool = False) -> int:
+        added = 0
+        with self.connection.ranking_transaction(write=True) as connection:
+            if subscription:
+                connection.execute("INSERT OR REPLACE INTO feed_sources VALUES (?, ?, ?)", subscription)
+            for candidate in candidates:
+                added += self._upsert_candidate(connection, candidate, new_only=new_only, keep_discovery=True)
+        return added
+
+    def feed_revision(self) -> int:
+        """Candidates are append/upsert only. Re-fetches of known posts keep their rowid."""
+        return self.connection.execute("SELECT COALESCE(MAX(rowid), 0) FROM candidates").fetchone()[0]
+
+    def replace_account_view(self, items: list[Candidate]) -> None:
+        """Commit one owner-requested selection atomically, retaining earlier votes and saves."""
+        if not items:
+            raise ValueError("Cannot replace the current view with an empty selection")
+        with self.connection.ranking_transaction(write=True) as connection:
+            connection.execute("DELETE FROM account_view")
+            for item in items:
+                # Reordering a known post must not overwrite the owner's notes or
+                # a richer provider record with less informative preview text.
+                self._upsert_candidate(connection, item, new_only=True)
+                connection.execute(
+                    "INSERT INTO account_view (candidate_id, position, viewed_at) VALUES (?, ?, ?)",
+                    (item.id, item.provenance["position"], item.discovered_at.isoformat()),
+                )
+
+    def account_view(self) -> dict:
+        rows = self.connection.execute(
+            "SELECT candidate_id, position, viewed_at FROM account_view"
+        ).fetchall()
+        return {"positions": {row[0]:row[1] for row in rows},
+                "updated": rows[0][2] if rows else None}
+
+    def rated_examples(self) -> list[Candidate]:
+        """Use recent actual votes even if the card has left the active pool."""
+        with self.connection.ranking_transaction(write=False) as connection:
+            rows = connection.execute(
+                """SELECT c.* FROM candidates c JOIN feed_ratings r ON c.id=r.candidate_id
+                   JOIN impressions i ON i.id=r.impression_id WHERE r.rating != 0
+                   ORDER BY i.presented_at DESC, c.id LIMIT 500"""
+            ).fetchall()
+        return [candidate_from_dict({**dict(row), **json.loads(row["payload_json"])})
+                for row in rows]
+
+    def feed_sources(self) -> list[tuple[str, str, str]]:
+        return [tuple(row) for row in self.connection.execute(
+            "SELECT kind, identifier, channel FROM feed_sources ORDER BY kind, identifier"
+        ).fetchall()]
+
+    def feed_ratings(self) -> dict[str, int]:
+        return dict(self.connection.execute("SELECT candidate_id, rating FROM feed_ratings").fetchall())
+
+    def rate_card(self, candidate_id: str, impression_id: str, rating: int):
+        with self.connection.ranking_transaction(write=True) as connection:
+            impression = _read_impression(connection, impression_id)
+            if impression is None or candidate_id not in impression.candidate_ids:
+                raise ValueError("rating requires the matching impression")
+            connection.execute(
+                """INSERT INTO feed_ratings (candidate_id, impression_id, rating) VALUES (?, ?, ?)
+                   ON CONFLICT(candidate_id) DO UPDATE SET
+                   impression_id=excluded.impression_id, rating=excluded.rating""",
+                (candidate_id, impression_id, rating),
+            )
+            return impression.run_id
+
+    def unfollow(self, kind: str, identifier: str):
+        with self.connection.ranking_transaction(write=True) as connection:
+            connection.execute("DELETE FROM feed_sources WHERE kind=? AND identifier=?",
+                               (kind, identifier))
+
+    def feed_setting(self, name: str) -> dict:
+        row = self.connection.execute(
+            "SELECT value_json FROM feed_settings WHERE name=?", (name,),
+        ).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def set_feed_setting(self, name: str, value: dict):
+        with self.connection.ranking_transaction(write=True) as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO feed_settings VALUES (?, ?)",
+                (name, json.dumps(value, allow_nan=False)),
+            )
+
+    def feed_candidates(self, *, saved_only: bool = False) -> list[Candidate]:
+        with self.connection.ranking_transaction(write=False) as connection:
+            # Reserve a small slice for each source before filling the rest by recency.
+            rows = connection.execute(
+                """WITH pool AS (
+                       SELECT id, julianday(discovered_at) AS recent,
+                              row_number() OVER (
+                                  PARTITION BY source ORDER BY julianday(discovered_at) DESC, id
+                              ) AS position
+                       FROM candidates
+                       WHERE ? = 0 OR id IN (SELECT candidate_id FROM interactions WHERE kind='saved')
+                   )
+                   SELECT * FROM candidates WHERE id IN (
+                       SELECT id FROM pool ORDER BY id IN (SELECT candidate_id FROM account_view) DESC,
+                           position > 20, recent DESC, id LIMIT 500
+                   ) ORDER BY julianday(discovered_at) DESC, id""",
+                (int(saved_only),),
+            ).fetchall()
+        return [candidate_from_dict({**dict(row), **json.loads(row["payload_json"])})
+                for row in rows]
+
+    def list_shares(self, *, pinned_only: bool = False) -> list[dict]:
+        with self.connection.ranking_transaction(write=False) as connection:
+            rows = connection.execute(
+                """SELECT * FROM shares WHERE ? = 0 OR slot IS NOT NULL
+                   ORDER BY slot IS NULL, slot, rowid DESC""", (int(pinned_only),),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_share(self, slug: str) -> dict | None:
+        with self.connection.ranking_transaction(write=False) as connection:
+            row = connection.execute("SELECT * FROM shares WHERE slug=?", (slug,)).fetchone()
+            return dict(row) if row else None
+
+    def create_share(self, url: str, title: str, note: str, slot: int | None) -> str:
+        with self.connection.ranking_transaction(write=True) as connection:
+            connection.execute(
+                """INSERT INTO shares (slug, url, title, note) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(url, title, note) DO NOTHING""",
+                (secrets.token_urlsafe(9), url, title, note),
+            )
+            slug = connection.execute(
+                "SELECT slug FROM shares WHERE url=? AND title=? AND note=?", (url, title, note),
+            ).fetchone()[0]
+            if slot is not None:
+                self._set_pin(connection, slug, slot)
+            return slug
+
     @staticmethod
-    def _upsert_candidate(connection, candidate: Candidate) -> None:
+    def _set_pin(connection, slug: str, slot: int | None):
+        connection.execute("UPDATE shares SET slot=NULL WHERE slot=?", (slot,))
+        if not connection.execute("UPDATE shares SET slot=? WHERE slug=?", (slot, slug)).rowcount:
+            raise KeyError(slug)
+
+    def pin_share(self, slug: str, slot: int | None):
+        with self.connection.ranking_transaction(write=True) as connection:
+            self._set_pin(connection, slug, slot)
+
+    def revoke_share(self, slug: str):
+        with self.connection.ranking_transaction(write=True) as connection:
+            connection.execute("DELETE FROM shares WHERE slug=?", (slug,))
+
+    @staticmethod
+    def _upsert_candidate(connection, candidate: Candidate, *, new_only: bool = False,
+                          keep_discovery: bool = False) -> int:
         payload = {
             "author": candidate.author,
             "summary": candidate.summary,
@@ -461,16 +645,17 @@ class Store:
             "metadata": candidate.metadata,
             "provenance": candidate.provenance,
         }
-        connection.execute(
+        cursor = connection.execute(
             """INSERT INTO candidates
                (id, source, source_id, canonical_url, title, discovered_at, content_type, payload_json)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  canonical_url=excluded.canonical_url,
                  title=excluded.title,
-                 discovered_at=excluded.discovered_at,
+                 discovered_at=CASE WHEN ? THEN candidates.discovered_at ELSE excluded.discovered_at END,
                  content_type=excluded.content_type,
-                 payload_json=excluded.payload_json""",
+                 payload_json=excluded.payload_json
+               WHERE ? = 0""",
             (
                 candidate.id,
                 candidate.source,
@@ -480,8 +665,11 @@ class Store:
                 candidate.discovered_at.isoformat(),
                 candidate.content_type,
                 json.dumps(payload, sort_keys=True),
+                int(keep_discovery),
+                int(new_only),
             ),
         )
+        return cursor.rowcount
 
     def put_personal_event(self, event: PersonalEvent) -> None:
         self.put_personal_events((event,))
@@ -699,7 +887,8 @@ class Store:
         if expected != run.policy.sha256:
             raise ValueError("active ranking policy changed before the run was stored")
 
-    def put_ranking_run(self, run: RankingRun, *, configured_policy: Policy | None = None) -> None:
+    def put_ranking_run(self, run: RankingRun, *, configured_policy: Policy | None = None,
+                        existing_candidates: bool = False) -> None:
         observed = replay_ranking_run(run)
         with self.connection.ranking_transaction(write=True) as connection:
             if configured_policy is not None:
@@ -714,7 +903,8 @@ class Store:
             )
             for position, (member, ranked) in enumerate(zip(run.members, observed, strict=True), 1):
                 self._insert_ranking_input(connection, member.snapshot)
-                self._upsert_candidate(connection, ranked.candidate)
+                if not existing_candidates:
+                    self._upsert_candidate(connection, ranked.candidate)
                 identifier = self._insert_ranking(connection, ranked)
                 connection.execute(
                     """INSERT INTO ranking_run_items

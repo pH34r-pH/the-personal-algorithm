@@ -11,10 +11,12 @@ from .store import Store
 
 
 class DurableAuthorizationStateStore:
-    def __init__(self, store: Store, *, ttl: timedelta = timedelta(minutes=10)) -> None:
+    def __init__(self, store: Store, *, ttl: timedelta = timedelta(minutes=10),
+                 allow_loopback: bool = False) -> None:
         if ttl <= timedelta(0):
             raise ValueError("authorization state TTL must be positive")
         self.store = store
+        self.allow_loopback = allow_loopback
         self.ttl = ttl
         self.store.connection.execute(
             """CREATE TABLE IF NOT EXISTS oauth_states (
@@ -26,8 +28,14 @@ class DurableAuthorizationStateStore:
         )
         self.store.connection.commit()
 
+    def permits_loopback(self, redirect_uri: str) -> bool:
+        return self.allow_loopback and redirect_uri in {
+            "http://127.0.0.1:8000/connections/google/callback",
+            "http://127.0.0.1:8000/connections/x/callback",
+        }
+
     def create(self, redirect_uri: str, *, now: datetime | None = None) -> str:
-        if not redirect_uri.startswith("https://"):
+        if not redirect_uri.startswith("https://") and not self.permits_loopback(redirect_uri):
             raise ValueError("OAuth redirect URI must use HTTPS")
         now = now or datetime.now(UTC)
         state = secrets.token_urlsafe(32)

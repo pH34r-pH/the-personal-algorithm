@@ -76,11 +76,12 @@ def fetch_arxiv(
     *,
     max_results: int = 25,
     timeout: float = 20.0,
+    http: httpx.Client | None = None,
     discovered_at: datetime | None = None,
 ) -> tuple[Candidate, ...]:
     url = query_url(query, max_results=max_results)
     try:
-        response = httpx.get(
+        response = (http or httpx).get(
             url,
             timeout=timeout,
             follow_redirects=True,

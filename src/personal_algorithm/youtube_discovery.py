@@ -1,43 +1,161 @@
-"""On-demand YouTube uploads for an imported subscription; no media is copied."""
+"""On-demand YouTube subscriptions, uploads and explicitly authorized likes."""
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 from datetime import UTC, datetime
 
 import httpx
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi.responses import HTMLResponse
 
 from .connections import ConnectionStore
+from .delegated_auth import YOUTUBE_LIKE_SCOPE, YOUTUBE_READ_SCOPE
 from .providers import ConnectionStatus
 from .store import Store
 
 _CHANNEL = re.compile(r"UC[A-Za-z0-9_-]{22}\Z")
 _VIDEO = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 _PLAYLIST = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+_CURSOR = re.compile(r"[a-zA-Z0-9._~+/-]{1,1024}={0,2}\Z")
+_MAX_CSV_BYTES = 2 * 1024 * 1024
 _API = "https://www.googleapis.com/youtube/v3"
+_RATE_URL = "https://youtube.googleapis.com/youtube/v3/videos/rate"
 
 
-def _access_token(connections, auth):
-    if auth is None:
-        raise HTTPException(status_code=503, detail="Google authorization is not configured")
+def _connection(connections, auth, *, like: bool):
+    if auth is None or auth.spec.id != "google":
+        return None
+    if like and YOUTUBE_LIKE_SCOPE not in auth.spec.scopes:
+        return None
     try:
         connection = connections.get("google")
-        if (connection.status != ConnectionStatus.CONNECTED or
-                "https://www.googleapis.com/auth/youtube.readonly" not in connection.granted_scopes):
-            raise ValueError("connection unavailable")
+    except KeyError:
+        return None
+    if connection.status != ConnectionStatus.CONNECTED:
+        return None
+    if YOUTUBE_READ_SCOPE not in connection.granted_scopes:
+        return None
+    if like and YOUTUBE_LIKE_SCOPE not in connection.granted_scopes:
+        return None
+    return connection
+
+
+def can_read(connections, auth) -> bool:
+    """Check the Google read grant without fetching credentials or contacting YouTube."""
+    return _connection(connections, auth, like=False) is not None
+
+
+def can_like(connections, auth) -> bool:
+    """Check configuration and consent without reading the token just to render the feed."""
+    return _connection(connections, auth, like=True) is not None
+
+
+def _access_token(connections, auth, *, like=False):
+    if auth is None:
+        raise HTTPException(status_code=503, detail="Google authorization is not configured")
+    connection = _connection(connections, auth, like=like)
+    if connection is None:
+        detail = ("Enable YouTube likes and reconnect Google" if like
+                  else "Connect Google before loading videos")
+        raise HTTPException(status_code=409, detail=detail)
+    try:
         secret = json.loads(auth.credentials.get(connection.credential_ref))
         access = secret["access_token"]
         expires = datetime.fromisoformat(secret["expires_at"])
-        if not isinstance(access, str) or not access or expires.tzinfo is None:
+        if (not isinstance(access, str) or not re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", access)
+                or expires.tzinfo is None):
             raise ValueError("invalid credential")
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail="Connect Google before loading videos") from exc
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=409, detail="Reconnect Google to continue") from None
+    except Exception:  # noqa: BLE001 - secret store failures must not expose operational details
+        raise HTTPException(status_code=503, detail="Google credential unavailable") from None
     if expires <= datetime.now(UTC):
-        raise HTTPException(status_code=409, detail="Refresh the Google connection before loading videos")
+        raise HTTPException(status_code=409, detail="Refresh the Google connection to continue")
     return access
+
+
+def send_like(connections, auth, video_id: str, *, http=None) -> None:
+    """Set a single personal rating using YouTube Data API videos.rate."""
+    if not isinstance(video_id, str) or not _VIDEO.fullmatch(video_id):
+        raise HTTPException(status_code=422, detail="Invalid YouTube video ID")
+    access = _access_token(connections, auth, like=True)
+    try:
+        response = (http or httpx).post(
+            _RATE_URL, params={"id": video_id, "rating": "like"},
+            headers={"Authorization": f"Bearer {access}"}, follow_redirects=False, timeout=15,
+        )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Could not confirm the YouTube like") from None
+    if response.status_code != 204:
+        raise HTTPException(status_code=502, detail="YouTube did not confirm the like")
+
+
+def _choice(channel_id, title) -> dict:
+    if not isinstance(channel_id, str) or not _CHANNEL.fullmatch(channel_id):
+        raise ValueError("Invalid YouTube channel ID")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 300:
+        raise ValueError("Invalid YouTube channel title")
+    return {"channel_id": channel_id, "title": title.strip()}
+
+
+def parse_subscriptions(text: str) -> list[dict]:
+    """Preview one Takeout subscriptions.csv without following links or storing data."""
+    if len(text) > _MAX_CSV_BYTES or len(text.encode("utf-8")) > _MAX_CSV_BYTES:
+        raise ValueError("Choose a subscriptions CSV of up to 2 MiB")
+    rows = csv.reader(io.StringIO(text.removeprefix("\ufeff"), newline=""), strict=True)
+    choices = {}
+    try:
+        header = [value.strip().casefold() for value in next(rows, [])]
+        if header != ["channel id", "channel url", "channel title"]:
+            raise ValueError("Choose a YouTube Takeout subscriptions.csv file")
+        for number, row in enumerate(rows, 1):
+            if number > 10_000:
+                raise ValueError("Preview up to 10,000 subscriptions at once")
+            if not row:
+                continue
+            if len(row) != 3:
+                raise ValueError("Expected three columns in subscriptions.csv")
+            channel_id, url, title = (field.strip() for field in row)
+            choice = _choice(channel_id, title)
+            match = re.fullmatch(r"https?://(?:www\.)?youtube\.com/channel/([^/]+)/?", url)
+            if not match or match[1] != channel_id:
+                raise ValueError("Channel URL does not match its YouTube channel ID")
+            choices.setdefault(channel_id, choice)
+    except csv.Error:
+        raise ValueError("Invalid subscriptions.csv format") from None
+    return list(choices.values())
+
+
+def _fetch_subscriptions(client, access, cursor):
+    params = {"mine": "true", "part": "snippet", "maxResults": "50", "order": "alphabetical",
+              "fields": "nextPageToken,items(snippet(title,resourceId(channelId)))"}
+    if cursor:
+        params["pageToken"] = cursor
+    try:
+        response = client.get(
+            f"{_API}/subscriptions", params=params, headers={"Authorization": f"Bearer {access}"},
+            follow_redirects=False, timeout=15,
+        )
+        response.raise_for_status()
+        data = response.json()
+        items = data["items"]
+        if not isinstance(items, list) or len(items) > 50:
+            raise ValueError("invalid subscription page")
+        token = data.get("nextPageToken")
+        if token is not None and (not isinstance(token, str) or not _CURSOR.fullmatch(token)):
+            raise ValueError("invalid page token")
+        choices = {}
+        for item in items:
+            snippet = item["snippet"]
+            channel_id = snippet["resourceId"]["channelId"]
+            choices.setdefault(channel_id, _choice(channel_id, snippet["title"]))
+        return {"subscriptions": list(choices.values()), "cursor": token}
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        raise HTTPException(502, "Could not load YouTube subscriptions") from None
 
 
 def _video_links(entries):
@@ -81,12 +199,27 @@ def _fetch_videos(client, channel_id, access):
 
 
 def create_youtube_router(store: Store, connections: ConnectionStore, auth, *, http=None):
+    from .feed import private_request
+
     router = APIRouter(prefix="/youtube", tags=["youtube"])
     client = http or httpx.Client(timeout=20.0, follow_redirects=False)
 
     @router.get("/", response_class=HTMLResponse)
     def page():
         return youtube_page()
+
+    @router.get("/choices", dependencies=[Depends(private_request)])
+    def choices(cursor: str | None = None):
+        if cursor and not _CURSOR.fullmatch(cursor):
+            raise HTTPException(422, "Invalid YouTube page token")
+        return _fetch_subscriptions(client, _access_token(connections, auth), cursor)
+
+    @router.post("/choices", dependencies=[Depends(private_request)])
+    def preview(text: str = Body(embed=True)):
+        try:
+            return {"subscriptions": parse_subscriptions(text), "cursor": None}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @router.get("/subscriptions")
     def subscriptions(response: Response):

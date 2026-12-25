@@ -7,7 +7,8 @@ that a selected deployment is running this revision or has working credentials.
 The application shares SQLite state, connections, bootstrap checkpoints and the raw
 archive inbox between its protected API and server-rendered UI. GitHub authorization
 and its credential store are constructed only when that optional provider is configured.
-The public landing page and health endpoint remain separate from owner-only routes.
+The landing page, health endpoint and explicitly published share pages remain
+separate from owner-only routes. See the [feed walkthrough](ui.md).
 
 ## Environment and archive-only startup
 
@@ -55,16 +56,13 @@ Key Vault permissions, provider grants, callback routing or tokens currently wor
 The GitHub client secret must be injected through private deployment secret references,
 never committed or copied from another application's connector.
 
-Google/YouTube and Spotify OAuth connections require their own client registrations,
-client IDs, secrets, and registered HTTPS callbacks. Configure `TPA_GOOGLE_CLIENT_ID`,
+For hosted Google/YouTube, X and Spotify, configure Key Vault and each provider's
+own client ID, secret and registered HTTPS callback. Use `TPA_GOOGLE_CLIENT_ID`,
 `TPA_GOOGLE_CLIENT_SECRET`, `TPA_GOOGLE_REDIRECT_URI`, or the corresponding
-`TPA_SPOTIFY_*` variables and Key Vault. Callback URIs must end in
-`/connections/google/callback` or `/connections/spotify/callback` respectively.
-The connection requests read-only YouTube access or Spotify's recently played scope,
-stores access and refresh tokens in the credential store, and supports explicit token
-refresh. It does not yet acquire provider data, schedule refresh, or sync in the background.
-Provider grants, refresh lifetimes, product eligibility and applicable API policies
-remain provider-dependent; configuration is not proof of live access.
+`TPA_X_*` and `TPA_SPOTIFY_*` variables. The callback path is
+`/connections/{provider}/callback` with `google`, `x` or `spotify`. Spotify
+requests recently played access but does not fetch a live feed. The
+[local launcher](#local-social-connections) has separate credential handling.
 
 The private report at `/app/onboarding/readiness` lists configured providers, implemented
 parsers and unimplemented capabilities. Live access remains `not_verified`. Optional
@@ -80,7 +78,8 @@ not an independently verified attestation of running code. No secret values are 
 | Reddit | ZIP or standalone `comments.csv` / `posts.csv` parsing | Posts/comments snapshots only; other tables remain retained |
 | Messages | Structured device JSONL with the `messages` provider hint | Explicitly sent text only; no live phone sync or recipient/attachment import |
 | Google | My Activity and YouTube history JSON/HTML, and YouTube subscriptions CSV in ZIP archives | Other formats and products are retained without parsing |
-| X, LinkedIn, Meta and other archives | Raw retention | Their semantic parsers and OAuth are not implemented here |
+| X | Optional authorized following timeline, selected post imports and raw archive retention | The full archive has no semantic parser |
+| LinkedIn, Meta and other archives | Raw retention | Selected Instagram and Facebook post files use the separate [link importer](sources.md#selected-links) |
 
 The Google importer reads selected JSON, HTML, and subscriptions CSV files directly from
 ZIPs with per-member and aggregate decompression limits. HTML timestamps with unrecognized
@@ -95,6 +94,24 @@ deduplicated in storage, so it is not a count of distinct new events.
 
 ## YouTube discovery
 
+**Sources → Connections** offers a channel ID, parsed Takeout subscriptions,
+a standalone CSV preview or the authorized owner's
+[YouTube subscriptions](https://developers.google.com/youtube/data/reference/rest/v3/subscriptions/list).
+Listing choices does not follow channels. Following saves the selected IDs
+and fetches the public uploads feed for ranking.
+
+Both launchers default to a read-only YouTube grant. To offer the
+optional [YouTube rating action](https://developers.google.com/youtube/data/reference/rest/v3/videos/rate),
+set `TPA_YOUTUBE_LIKES=1`, restart and reconnect Google in **Connections**.
+Review the broader `youtube.force-ssl` write grant before consenting. The
+heart asks before sending a like for an eligible video. The API skips forwarding
+for current [account views](ui.md#my-feeds) and cards with account-view
+provenance. Local dislikes,
+cleared ratings and gestures do not call Google. An unconfirmed remote write
+leaves the local rating intact. Refresh an expired grant in **Connections**.
+Disabling the flag stops forwarding after restart. Revoke existing grants
+separately in Google account settings.
+
 The owner-only `/youtube/` page lists imported subscription references. After Google
 OAuth is configured and connected, choosing a channel fetches up to ten recent uploads
 on demand through the YouTube Data API. Video links and optional embedded playback point
@@ -103,11 +120,10 @@ automatic syncing or external account interactions occur. A token that has expir
 be refreshed through the existing connection endpoint before use. The player may not
 support every video, in which case the canonical YouTube link remains available.
 
-The runtime needs the Google client ID, client secret, fixed callback and credential
-store configured; a signed-in browser session does not grant the server access. The
-owner must grant the existing YouTube read-only scope via the connection flow. Review
-YouTube's [developer policies](https://developers.google.com/youtube/terms/developer-policies)
-before expanding this prototype to persistent or ranked API-derived data.
+Review YouTube's [developer policies](https://developers.google.com/youtube/terms/developer-policies)
+before changing how API results are stored or ranked.
+
+## Archive processing
 
 The UI uses the same parser registry as the import API. Supported uploads can be parsed
 immediately through the browser's subsequent import request. This is not a durable
@@ -144,9 +160,46 @@ require private validation. Do not upload personal archives or account results t
 
 [reddit-help]: https://support.reddithelp.com/hc/en-us/articles/360043048352-How-do-I-request-a-copy-of-my-Reddit-data-and-information
 
+## Local Social connections
+
+The local feed works without provider credentials. For experimental
+[account views](sources.md#account-views), follow the [Edge setup](ui.md#my-feeds)
+instead of registering an OAuth client. To enable the separate API connections,
+register a web client with each desired provider, register its exact callback
+below, then set the matching environment variables privately before starting
+the server. Enable the YouTube Data API for the Google project.
+
+| Provider | Environment variables | Local callback |
+| --- | --- | --- |
+| [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) | `TPA_GOOGLE_CLIENT_ID`, `TPA_GOOGLE_CLIENT_SECRET` | `http://127.0.0.1:8000/connections/google/callback` |
+| [X OAuth with PKCE](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code) | `TPA_X_CLIENT_ID`, `TPA_X_CLIENT_SECRET` | `http://127.0.0.1:8000/connections/x/callback` |
+
+From **Sources → Connections**, choose **Connect Google** or **Connect X**,
+approve access and return to the [connections panel](ui.md#connections). Check
+[X API pricing](https://docs.x.com/x-api/getting-started/pricing) before
+connecting or reading. Live account sign-ins have not been verified by the
+mocked integration tests.
+
+Local callbacks are fixed. The launcher keeps provider tokens, connection
+records and pending OAuth state in memory without Key Vault. Restarting the
+process requires reconnecting. Channel follows, imported cards, X progress
+and ratings remain in the application database. Closing a tab stops its
+optional refresh timers. It does not revoke provider grants.
+
 ## Start and verification
 
-Use the loopback development entrypoint for the unauthenticated local demo API.
+Run `python -m personal_algorithm.local` for the feed at
+[the private home](http://127.0.0.1:8000/app/). Use a trusted single-user machine.
+The launcher binds to loopback, trusts local clients and omits remote snapshot
+configuration. Keep it off public networks and reverse proxies.
+
+Set `TPA_CONFIG` to an optional trusted JSON config path to load configured sources
+and policy at startup. The local launcher defaults to the database in this file.
+`TPA_DATABASE` overrides it. Hosted storage always uses the application database.
+Use the same private path for CLI ingestion and feed access when sharing state.
+Never run a separate writer against a fenced or snapshot-managed database.
+
+Use the following loopback development entrypoint for the standalone in-memory API.
 The package commands `personal-algorithm-demo` and `personal-algorithm-ingest` run
 the demo and configured ingestion, respectively. Neither starts an HTTP server.
 
@@ -162,7 +215,10 @@ deployment that meets the [instance authentication](instance-auth.md) contract.
 uvicorn personal_algorithm.application:app_from_env --factory --host 0.0.0.0 --port 8000 --no-access-log
 ```
 
-The landing page and health probe are public. The hosted app disables the interactive
+The landing page, `/s/{slug}` preview and health probe are public. For public
+shortlinks, serve those GET routes anonymously on the intended HTTPS origin.
+Keep `/shares`, `/feed`, `/app` and all other private routes behind owner checks.
+The UI copies links using its current origin. The hosted app disables the interactive
 API docs and schema routes. The container disables Uvicorn access logs because OAuth
 callback query strings contain short-lived codes and state. Configure any upstream
 request logging to omit those query strings as well.

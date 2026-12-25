@@ -24,6 +24,37 @@ def _swipe(session, dx=0, dy=0):
         })
 
 
+def _verify_steering_and_share(page, session, store):
+    title = page.locator("#original")
+    expect = playwright.expect
+    expect(title).to_contain_text("Comedy sketch")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    _swipe(session, dy=-120)
+    expect(title).to_contain_text("Science research")
+    _swipe(session, dy=120)
+    expect(title).to_contain_text("Comedy sketch")
+    _swipe(session, dx=110)
+    expect(title).to_contain_text("Comedy hour")
+    page.locator("#mix").tap()
+    expect(title).to_contain_text("Comedy sketch")
+    _swipe(session, dx=-110)
+    expect(title).to_contain_text("Science research")
+    _swipe(session, dy=-120)
+    expect(title).to_contain_text("Tech news")
+    assert store.feed_ratings() == {}
+    page.locator("#mix").tap()
+    expect(title).to_contain_text("Comedy sketch")
+    _swipe(session, dy=-120)
+    expect(title).to_contain_text("Science research")
+    _swipe(session, dy=-120)
+    expect(title).to_contain_text("Comedy hour")
+    page.locator("#like").tap()
+    expect(page.locator("#like")).to_have_attribute("aria-pressed", "true")
+    page.locator('[data-channel="comedy"]').tap()
+    expect(title).to_contain_text("Comedy hour")
+    expect(page.locator("#position")).to_have_text("1 / 2")
+
+
 def test_mobile_steering_is_temporary_and_ratings_and_pins_survive(tmp_path):
     app = create_private_app(ApplicationSettings(
         str(tmp_path / "feed.sqlite"), "owner", archive_dir=str(tmp_path / "archives"),
@@ -52,36 +83,10 @@ def test_mobile_steering_is_temporary_and_ratings_and_pins_survive(tmp_path):
         page.set_default_timeout(4000)
         session = page.context.new_cdp_session(page)
         page.goto(ORIGIN + "/app/")
-        title = page.locator("#original")
+        _verify_steering_and_share(page, session, store)
         expect = playwright.expect
-        expect(title).to_contain_text("Comedy sketch")
-        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
-        _swipe(session, dy=-120)
-        expect(title).to_contain_text("Science research")
-        _swipe(session, dy=120)
-        expect(title).to_contain_text("Comedy sketch")
-        _swipe(session, dx=110)
-        expect(title).to_contain_text("Comedy hour")
-        page.locator("#mix").tap()
-        expect(title).to_contain_text("Comedy sketch")
-        _swipe(session, dx=-110)
-        expect(title).to_contain_text("Science research")
-        _swipe(session, dy=-120)
-        expect(title).to_contain_text("Tech news")
-        assert store.feed_ratings() == {}
-        page.locator("#mix").tap()
-        expect(title).to_contain_text("Comedy sketch")
-        _swipe(session, dy=-120)
-        expect(title).to_contain_text("Science research")
-        _swipe(session, dy=-120)
-        expect(title).to_contain_text("Comedy hour")
-        page.locator("#like").tap()
-        expect(page.locator("#like")).to_have_attribute("aria-pressed", "true")
-        page.locator('[data-channel="comedy"]').tap()
-        expect(title).to_contain_text("Comedy hour")
-        expect(page.locator("#position")).to_have_text("1 / 2")
         page.reload()
-        expect(title).to_contain_text("Comedy hour")
+        expect(page.locator("#original")).to_contain_text("Comedy hour")
         page.locator("#dislike").tap()
         expect(page.locator("#dislike")).to_have_attribute("aria-pressed", "true")
         page.locator("#share").tap()
@@ -95,6 +100,57 @@ def test_mobile_steering_is_temporary_and_ratings_and_pins_survive(tmp_path):
         page.goto(ORIGIN)
         expect(page.locator(".pin")).to_contain_text("Comedy hour")
         browser.close()
+
+
+def _verify_takeout_follow(page, channel, calls, store):
+    expect = playwright.expect
+    page.locator("#sources").tap()
+    page.locator("#sourcePanel [data-open='accountsPanel']").tap()
+    expect(page.locator("#youtubeStatus")).to_contain_text("Takeout")
+    expect(page.locator("#pullX")).to_be_hidden()
+    page.locator("#takeout summary").tap()
+    csv = f"Channel Id,Channel Url,Channel Title\n{channel},https://www.youtube.com/channel/{channel},Stars"
+    page.locator("#takeoutCsv").set_input_files({
+        "name":"subscriptions.csv", "mimeType":"text/csv", "buffer":csv.encode(),
+    })
+    page.locator("#previewCsv").tap()
+    expect(page.locator("#choices")).to_contain_text("Stars")
+    assert not calls and not store.feed_sources()
+    page.locator("#choices input").check()
+    page.locator("#followChoices").tap()
+    expect(page.locator("#youtubeStatus")).to_contain_text("1 followed")
+    assert len(calls) == 1 and store.feed_sources() == [("youtube", channel, "")]
+    page.locator("#viewSocial").tap()
+    expect(page.locator("#position")).to_have_text("1 / 4")
+    page.locator("#mix").tap()
+    expect(page.locator("#position")).to_have_text("1 / 5")
+
+
+def _verify_live_tail_updates(page, client, owner, seen):
+    expect = playwright.expect
+    expect(page.locator('[data-channel="social"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#position")).to_have_text("1 / 1")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    assert page.evaluate("document.querySelector('.rail').scrollWidth <= innerWidth")
+    page.locator("#media .play").tap()
+    frame = page.locator("#media iframe").element_handle()
+    assert seen == [200]
+    response = client.post("/feed/inbox", json={"url":"https://x.com/example/status/123"}, headers=owner)
+    assert response.json() == {"count": 1}
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.locator("#position")).to_have_text("1 / 2")
+    assert frame.evaluate("el => el.isConnected")
+    assert seen == [200]
+    page.locator("#next").tap()
+    expect(page.locator("#source")).to_contain_text("Twitter")
+    page.locator("#prev").tap()
+    expect(page.locator("#original")).to_contain_text("First post")
+    page.locator("#like").tap()
+    expect(page.locator("#like")).to_have_attribute("aria-pressed", "true")
+    assert seen == [200, 200, 200]
+    page.locator("#mix").tap()
+    expect(page.locator("#original")).to_contain_text("First post")
+    expect(page.locator("#like")).to_have_attribute("aria-pressed", "true")
 
 
 def test_social_setup_and_live_tail_do_not_interrupt_current_card(tmp_path):
@@ -135,48 +191,6 @@ def test_social_setup_and_live_tail_do_not_interrupt_current_card(tmp_path):
         page.route("**/*", respond)
         page.set_default_timeout(4500)
         page.goto(ORIGIN + "/app/")
-        expect = playwright.expect
-        expect(page.locator('[data-channel="social"]')).to_have_attribute("aria-pressed", "true")
-        expect(page.locator("#position")).to_have_text("1 / 1")
-        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
-        assert page.evaluate("document.querySelector('.rail').scrollWidth <= innerWidth")
-        page.locator("#media .play").tap()
-        frame = page.locator("#media iframe").element_handle()
-        assert seen == [200]
-        response = client.post("/feed/inbox", json={"url":"https://x.com/example/status/123"}, headers=owner)
-        assert response.json() == {"count": 1}
-        page.evaluate("window.dispatchEvent(new Event('focus'))")
-        expect(page.locator("#position")).to_have_text("1 / 2")
-        assert frame.evaluate("el => el.isConnected")
-        assert seen == [200]
-        page.locator("#next").tap()
-        expect(page.locator("#source")).to_contain_text("Twitter")
-        page.locator("#prev").tap()
-        expect(page.locator("#original")).to_contain_text("First post")
-        page.locator("#like").tap()
-        expect(page.locator("#like")).to_have_attribute("aria-pressed", "true")
-        assert seen == [200, 200, 200]
-        page.locator("#mix").tap()
-        expect(page.locator("#original")).to_contain_text("First post")
-        expect(page.locator("#like")).to_have_attribute("aria-pressed", "true")
-        page.locator("#sources").tap()
-        page.locator("#sourcePanel [data-open='accountsPanel']").tap()
-        expect(page.locator("#youtubeStatus")).to_contain_text("Takeout")
-        expect(page.locator("#pullX")).to_be_hidden()
-        page.locator("#takeout summary").tap()
-        csv = f"Channel Id,Channel Url,Channel Title\n{channel},https://www.youtube.com/channel/{channel},Stars"
-        page.locator("#takeoutCsv").set_input_files({
-            "name":"subscriptions.csv", "mimeType":"text/csv", "buffer":csv.encode(),
-        })
-        page.locator("#previewCsv").tap()
-        expect(page.locator("#choices")).to_contain_text("Stars")
-        assert not calls and not store.feed_sources()
-        page.locator("#choices input").check()
-        page.locator("#followChoices").tap()
-        expect(page.locator("#youtubeStatus")).to_contain_text("1 followed")
-        assert len(calls) == 1 and store.feed_sources() == [("youtube", channel, "")]
-        page.locator("#viewSocial").tap()
-        expect(page.locator("#position")).to_have_text("1 / 4")
-        page.locator("#mix").tap()
-        expect(page.locator("#position")).to_have_text("1 / 5")
+        _verify_live_tail_updates(page, client, owner, seen)
+        _verify_takeout_follow(page, channel, calls, store)
         browser.close()

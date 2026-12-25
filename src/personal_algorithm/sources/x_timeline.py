@@ -44,6 +44,38 @@ def _public_authors(users: list) -> dict[str, str]:
     return authors
 
 
+def _parse_post(post: object, authors: dict[str, str], now: datetime) -> tuple[str, Candidate] | None:
+    if not isinstance(post, dict) or post.get("withheld") is not None:
+        return None
+    post_id, author_id = post.get("id"), post.get("author_id")
+    if not _valid_id(post_id) or not _valid_id(author_id) or author_id not in authors:
+        return None
+    body = post.get("text")
+    if not isinstance(body, str) or _UNSAFE_TEXT.search(body):
+        return None
+    body = body.strip()[:_MAX_TITLE + _MAX_SUMMARY]
+    if not body:
+        return None
+    try:
+        posted = datetime.fromisoformat(post.get("created_at"))
+    except (TypeError, ValueError):
+        return None
+    if posted.tzinfo is None:
+        return None
+    username = authors[author_id]
+    title = body.splitlines()[0]
+    if len(title) > _MAX_TITLE:
+        title = title[:_MAX_TITLE].rsplit(" ", 1)[0]
+    return post_id, Candidate(
+        id=f"twitter:{post_id}", source="twitter", source_id=post_id,
+        canonical_url=f"https://x.com/{username}/status/{post_id}",
+        content_type="post", author=f"@{username}", title=title,
+        summary=body[len(title):].strip()[:_MAX_SUMMARY] or None,
+        topics=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w-]+)", body.lower()))),
+        published_at=posted, discovered_at=now, provenance={"adapter": "x_timeline"},
+    )
+
+
 def _candidates(payload: object) -> tuple[Candidate, ...]:
     if not isinstance(payload, dict):
         raise FeedError("Invalid X timeline response")
@@ -64,37 +96,17 @@ def _candidates(payload: object) -> tuple[Candidate, ...]:
     now = utcnow()
     items = {}
     for post in posts[:_MAX_RESULTS]:
-        if not isinstance(post, dict) or post.get("withheld") is not None:
-            continue
-        post_id, author_id = post.get("id"), post.get("author_id")
-        if (not _valid_id(post_id) or post_id in items
-                or not _valid_id(author_id) or author_id not in authors):
-            continue
-        body = post.get("text")
-        if not isinstance(body, str) or _UNSAFE_TEXT.search(body):
-            continue
-        body = body.strip()[:_MAX_TITLE + _MAX_SUMMARY]
-        if not body:
-            continue
-        try:
-            posted = datetime.fromisoformat(post.get("created_at"))
-        except (TypeError, ValueError):
-            continue
-        if posted.tzinfo is None:
-            continue
-        username = authors[author_id]
-        title = body.splitlines()[0]
-        if len(title) > _MAX_TITLE:
-            title = title[:_MAX_TITLE].rsplit(" ", 1)[0]
-        items[post_id] = Candidate(
-            id=f"twitter:{post_id}", source="twitter", source_id=post_id,
-            canonical_url=f"https://x.com/{username}/status/{post_id}",
-            content_type="post", author=f"@{username}", title=title,
-            summary=body[len(title):].strip()[:_MAX_SUMMARY] or None,
-            topics=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w-]+)", body.lower()))),
-            published_at=posted, discovered_at=now, provenance={"adapter": "x_timeline"},
-        )
+        parsed = _parse_post(post, authors, now)
+        if parsed and parsed[0] not in items:
+            items[parsed[0]] = parsed[1]
     return tuple(items.values())
+
+
+def _validate_timeline_args(account_id: str, access_token: str, since_id: str | None) -> None:
+    if not _valid_id(account_id) or (since_id is not None and not _valid_id(since_id)):
+        raise FeedError("Invalid X account or post ID")
+    if not isinstance(access_token, str) or not re.fullmatch(r"[!-~]+", access_token):
+        raise FeedError("Invalid X authorization")
 
 
 def fetch_timeline(
@@ -102,10 +114,7 @@ def fetch_timeline(
     http: httpx.Client | None = None,
 ) -> tuple[Candidate, ...]:
     """Fetch the latest page only. Each request may consume X API credits."""
-    if not _valid_id(account_id) or (since_id is not None and not _valid_id(since_id)):
-        raise FeedError("Invalid X account or post ID")
-    if not isinstance(access_token, str) or not re.fullmatch(r"[!-~]+", access_token):
-        raise FeedError("Invalid X authorization")
+    _validate_timeline_args(account_id, access_token, since_id)
     url = f"https://api.x.com/2/users/{account_id}/timelines/reverse_chronological"
     # Endpoint-specific field names follow https://docs.x.com/x-api/users/get-timeline
     params = {

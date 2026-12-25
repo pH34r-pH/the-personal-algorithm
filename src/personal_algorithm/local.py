@@ -51,37 +51,50 @@ def local_app(*, oauth_http=None, feed_http=None):
                              feed_http=feed_http)
     callbacks = {f"/connections/{provider}/callback" for provider in ("google", "x")
                  if getattr(settings, f"{provider}_client_id") and getattr(settings, f"{provider}_client_secret")}
+    return _attach_loopback_middleware(app, identity, callbacks)
 
+
+def _is_oauth_callback(request: Request, host: str, callbacks: set[str]) -> bool:
+    return bool(
+        request.method == "GET" and host == "127.0.0.1:8000" and request.url.path in callbacks
+        and request.headers.get("sec-fetch-mode") == "navigate"
+        and request.headers.get("sec-fetch-dest") == "document"
+        and request.query_params.get("state") and request.query_params.get("code")
+    )
+
+
+def _allowed_loopback(request: Request, host: str, callback: bool) -> bool:
+    if not request.client or request.client.host != "127.0.0.1":
+        return False
+    if host not in {"127.0.0.1:8000", "localhost:8000"}:
+        return False
+    if request.headers.get("origin") not in {None, f"http://{host}"}:
+        return False
+    return callback or request.headers.get("sec-fetch-site") in {None, "none", "same-origin"}
+
+
+def _callback_redirect_page() -> HTMLResponse:
+    return HTMLResponse(
+        '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/">'
+        '<title>Connected</title><a href="/app/">Return to your feed</a>',
+        headers={"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"},
+    )
+
+
+def _attach_loopback_middleware(app, identity: str, callbacks: set[str]):
     @app.middleware("http")
     async def loopback(request: Request, call_next):
         # Use only with the direct, proxy-disabled listener below. Ignore identity headers.
         host = request.headers.get("host", "")
-        # Only the exact registered top-level OAuth return may cross sites. The
-        # callback still consumes a provider-bound, expiring state and uses PKCE.
-        callback = (
-            request.method == "GET" and host == "127.0.0.1:8000" and request.url.path in callbacks
-            and request.headers.get("sec-fetch-mode") == "navigate"
-            and request.headers.get("sec-fetch-dest") == "document"
-            and request.query_params.get("state") and request.query_params.get("code")
-        )
-        if (not request.client or request.client.host != "127.0.0.1"
-                or host not in {"127.0.0.1:8000", "localhost:8000"}
-                or request.headers.get("origin") not in {None, f"http://{host}"}
-                or (not callback and request.headers.get("sec-fetch-site")
-                    not in {None, "none", "same-origin"})):
+        callback = _is_oauth_callback(request, host, callbacks)
+        if not _allowed_loopback(request, host, callback):
             return Response(status_code=403)
         headers = [(k, v) for k, v in request.scope["headers"]
                    if k.lower() != b"x-ms-client-principal-id"]
         request.scope["headers"] = [*headers, (b"x-ms-client-principal-id", identity.encode())]
         response = await call_next(request)
         if request.url.path in callbacks and response.status_code == 303:
-            # A 303 would keep Sec-Fetch-Site: cross-site across the redirect chain.
-            # Finish the navigation here, then return from the local origin.
-            response = HTMLResponse(
-                '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/">'
-                '<title>Connected</title><a href="/app/">Return to your feed</a>',
-                headers={"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"},
-            )
+            response = _callback_redirect_page()
         response.headers["X-Frame-Options"] = "DENY"
         if request.url.path in callbacks:
             response.headers["Referrer-Policy"] = "no-referrer"

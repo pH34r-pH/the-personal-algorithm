@@ -163,6 +163,26 @@ def _tag(items, channel):
     return [replace(item, topics=tuple(dict.fromkeys((*item.topics, channel)))) for item in items]
 
 
+def _refresh_sources(store: Store, config: InstanceConfig | None, http, youtube_only: bool) -> dict:
+    sources = [(social_source(kind, identifier), channel)
+               for kind, identifier, channel in store.feed_sources()]
+    if config:
+        sources.extend((source, "") for source in config.sources)
+    count = 0
+    failed = []
+    for source, channel in sources:
+        if youtube_only and source.kind != "youtube":
+            continue
+        try:
+            items = acquire(source, http=http)
+            if items:
+                store.add_to_feed(_tag(items, channel))
+                count += len(items)
+        except (FeedError, IntegrityError):
+            failed.append(getattr(source, "identifier", source.kind))
+    return {"count": count, "failed": failed}
+
+
 def _intake_router(store: Store, config: InstanceConfig | None, http) -> APIRouter:
     router = APIRouter()
 
@@ -225,32 +245,13 @@ def _intake_router(store: Store, config: InstanceConfig | None, http) -> APIRout
 
     @router.post("/refresh")
     def refresh(youtube_only: bool = False):
-        sources = [(social_source(kind, identifier), channel)
-                   for kind, identifier, channel in store.feed_sources()]
-        if config:
-            sources.extend((source, "") for source in config.sources)
-        count = 0
-        failed = []
-        for source, channel in sources:
-            if youtube_only and source.kind != "youtube":
-                continue
-            try:
-                items = acquire(source, http=http)
-                if items:
-                    store.add_to_feed(_tag(items, channel))
-                    count += len(items)
-            except (FeedError, IntegrityError):
-                failed.append(getattr(source, "identifier", source.kind))
-        return {"count": count, "failed": failed}
+        return _refresh_sources(store, config, http, youtube_only)
 
     return router
 
 
-def create_feed_router(store: Store, config: InstanceConfig | None, *, http=None,
-                       connections=None, google=None, youtube_http=None, x_auth=None,
-                       local_views: bool = False):
-    router = APIRouter(prefix="/feed")
-    router.include_router(_intake_router(store, config, http))
+def _accounts_router(store: Store, http, connections, google, x_auth, local_views: bool) -> APIRouter:
+    router = APIRouter()
     x_lock = Lock()
 
     if local_views:
@@ -278,6 +279,36 @@ def create_feed_router(store: Store, config: InstanceConfig | None, *, http=None
             return pull_x(store, connections, x_auth, http=http)
         finally:
             x_lock.release()
+
+    return router
+
+
+def _send_youtube_like(store: Store, run_id: str, candidate_id: str, connections, google, youtube_http) -> bool:
+    # A later import may have changed the URL. Use the exact item shown.
+    item = next(m.ranked.candidate for m in store.get_ranking_run(run_id).members
+                if m.ranked.candidate.id == candidate_id)
+    video = youtube_video_id(item.canonical_url)
+    if not (video and not _read_only(item) and can_like(connections, google)):
+        return False
+    try:
+        send_like(connections, google, video, http=youtube_http)
+        return True
+    except HTTPException:
+        # Keep the local vote. Do not retry an ambiguous remote write.
+        return False
+
+
+def create_feed_router(store: Store, config: InstanceConfig | None, *, http=None,
+                       connections=None, google=None, **options):
+    youtube_http = options.pop("youtube_http", None)
+    x_auth = options.pop("x_auth", None)
+    local_views: bool = options.pop("local_views", False)
+    if options:
+        unexpected = ", ".join(sorted(options))
+        raise TypeError(f"create_feed_router() got unexpected keyword arguments: {unexpected}")
+    router = APIRouter(prefix="/feed")
+    router.include_router(_intake_router(store, config, http))
+    router.include_router(_accounts_router(store, http, connections, google, x_auth, local_views))
 
     @router.put("/affinity")
     def tune(values: dict[str, float]):
@@ -327,19 +358,10 @@ def create_feed_router(store: Store, config: InstanceConfig | None, *, http=None
             run_id = store.rate_card(payload.candidate_id, payload.impression_id, payload.rating)
         except (ValueError, IntegrityError) as exc:
             raise HTTPException(409, "Rating requires a matching viewed card.") from exc
-        sent = False
-        if payload.send_to_youtube:
-            # A later import may have changed the URL. Use the exact item shown.
-            item = next(m.ranked.candidate for m in store.get_ranking_run(run_id).members
-                        if m.ranked.candidate.id == payload.candidate_id)
-            video = youtube_video_id(item.canonical_url)
-            if video and not _read_only(item) and can_like(connections, google):
-                try:
-                    send_like(connections, google, video, http=youtube_http)
-                    sent = True
-                except HTTPException:
-                    # Keep the local vote. Do not retry an ambiguous remote write.
-                    pass
+        sent = (
+            _send_youtube_like(store, run_id, payload.candidate_id, connections, google, youtube_http)
+            if payload.send_to_youtube else False
+        )
         return {"rating": payload.rating, "sent": sent}
 
     return router

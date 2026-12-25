@@ -109,8 +109,7 @@ def test_view_validation_is_atomic_local_only_and_same_origin(local, tmp_path):
                            headers={"x-ms-client-principal-id":"owner"}).status_code == 404
 
 
-def test_owner_click_to_mixed_queue_in_an_isolated_browser(local, tmp_path):
-    pw = pytest.importorskip("playwright.sync_api")
+def _extension_fixture(tmp_path):
     fixture = tmp_path / "extension"
     shutil.copytree(Path(__file__).resolve().parents[1] / "edge", fixture)
     # Only the temporary test copy has grants. All site traffic is intercepted.
@@ -118,6 +117,36 @@ def test_owner_click_to_mixed_queue_in_an_isolated_browser(local, tmp_path):
     data = json.loads(manifest.read_text(encoding="utf-8"))
     data["host_permissions"].extend(data.pop("optional_host_permissions"))
     manifest.write_text(json.dumps(data), encoding="utf-8")
+    return fixture
+
+
+def _verify_views_flow(page, expect, fixture_pages, opened, sends, context):
+    page.goto(BASE + "/app/")
+    page.locator("#myFeeds").click()
+    expect(page.locator("#buildViews")).to_be_visible()
+    for key in ("youtube","tiktok","instagram","twitter"):
+        page.locator("#view-" + key).check()
+    page.evaluate("document.getElementById('buildViews').click()")
+    assert not opened and not sends
+    page.locator("#buildViews").click()
+    expect(page.locator("#position")).to_have_text("1 / 4", timeout=20000)
+    assert set(opened) == set(fixture_pages) and len(opened) == 4
+    assert len(sends) == 1 and "igsh" not in str(sends) and "omit" not in str(sends)
+    assert len(context.pages) == 1 and page.url == BASE + "/app/"
+    expect(page.locator("#social")).to_have_text("For You")
+    assert page.locator("#original").get_attribute("href") is None
+    page.locator("#why").click()
+    expect(page.locator("#math")).to_contain_text("Provider position #1")
+    page.locator("#whyPanel .close").click()
+    page.locator("#tune").click()
+    page.locator("#mutedTerms").fill("solar, INSTAGRAM")
+    page.locator("#muteForm button").click()
+    expect(page.locator("#position")).to_have_text("1 / 2")
+
+
+def test_owner_click_to_mixed_queue_in_an_isolated_browser(local, tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    fixture = _extension_fixture(tmp_path)
     fixture_pages = {
         "https://www.youtube.com/":'<article><h3><a href="/watch?v=12345678901&list=omit">Sky</a></h3></article>',
         "https://www.tiktok.com/foryou":'<article><a href="/@maker/video/12345678901">Clip</a></article>',
@@ -155,28 +184,8 @@ def test_owner_click_to_mixed_queue_in_an_isolated_browser(local, tmp_path):
         context.route("**/*", respond)
         page = context.pages[0]
         page.set_default_timeout(5000)
-        page.goto(BASE + "/app/")
-        page.locator("#myFeeds").click()
         expect = pw.expect
-        expect(page.locator("#buildViews")).to_be_visible()
-        for key in ("youtube","tiktok","instagram","twitter"):
-            page.locator("#view-" + key).check()
-        page.evaluate("document.getElementById('buildViews').click()")
-        assert not opened and not sends
-        page.locator("#buildViews").click()
-        expect(page.locator("#position")).to_have_text("1 / 4", timeout=20000)
-        assert set(opened) == set(fixture_pages) and len(opened) == 4
-        assert len(sends) == 1 and "igsh" not in str(sends) and "omit" not in str(sends)
-        assert len(context.pages) == 1 and page.url == BASE + "/app/"
-        expect(page.locator("#social")).to_have_text("For You")
-        assert page.locator("#original").get_attribute("href") is None
-        page.locator("#why").click()
-        expect(page.locator("#math")).to_contain_text("Provider position #1")
-        page.locator("#whyPanel .close").click()
-        page.locator("#tune").click()
-        page.locator("#mutedTerms").fill("solar, INSTAGRAM")
-        page.locator("#muteForm button").click()
-        expect(page.locator("#position")).to_have_text("1 / 2")
+        _verify_views_flow(page, expect, fixture_pages, opened, sends, context)
         page.locator("#myFeeds").click()
         page.locator("#inlinePosts").check()
         page.locator("#viewsPanel .close").click()

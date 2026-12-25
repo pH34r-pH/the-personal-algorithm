@@ -124,6 +124,24 @@ function showRating(item) {
   $("dislike").setAttribute("aria-pressed", String(item.rating === -1));
   $("likeLabel").textContent = item.rating === 1 ? "Liked" : "Like";
 }
+function drawEmpty() {
+  if (channel === "social") {
+    if (run.view_order?.length) {
+      $("emptyTitle").textContent = "All posts filtered.";
+      $("invitation").textContent = "Change your filters or check My feeds for new posts.";
+      $("starter").textContent = "Edit filters";
+      return;
+    }
+    $("emptyTitle").textContent = "Start your Social feed.";
+    $("invitation").textContent = "Bring your YouTube, TikTok, Instagram and X home pages together.";
+    $("starter").textContent = "Choose my feeds";
+    return;
+  }
+  $("emptyTitle").textContent = channel ? `Start your ${category(channel)} feed.` : "Start with a favorite.";
+  $("starter").textContent = channel ? `Follow @${starters[channel]} on Bluesky` : "Follow NASA on YouTube & @bsky.app on Bluesky";
+  $("invitation").textContent = channel ? "Choose a source or tag your own links for this feed."
+    : "Follow a public source or add links from your apps. Try a topic above for a suggested account.";
+}
 function draw() {
   const item = current();
   $("media").replaceChildren();
@@ -140,25 +158,7 @@ function draw() {
   $("refresh").dataset.mode = fromViews ? "views" : "public";
   $("refresh").title = fromViews ? "Check the home pages selected in My feeds" : "Refresh public feeds";
   $("refresh").setAttribute("aria-label", $("refresh").title);
-  if (!item) {
-    if (channel === "social") {
-      if (run.view_order?.length) {
-        $("emptyTitle").textContent = "All posts filtered.";
-        $("invitation").textContent = "Change your filters or check My feeds for new posts.";
-        $("starter").textContent = "Edit filters";
-        return;
-      }
-      $("emptyTitle").textContent = "Start your Social feed.";
-      $("invitation").textContent = "Bring your YouTube, TikTok, Instagram and X home pages together.";
-      $("starter").textContent = "Choose my feeds";
-      return;
-    }
-    $("emptyTitle").textContent = channel ? `Start your ${category(channel)} feed.` : "Start with a favorite.";
-    $("starter").textContent = channel ? `Follow @${starters[channel]} on Bluesky` : "Follow NASA on YouTube & @bsky.app on Bluesky";
-    $("invitation").textContent = channel ? "Choose a source or tag your own links for this feed."
-      : "Follow a public source or add links from your apps. Try a topic above for a suggested account.";
-    return;
-  }
+  if (!item) return drawEmpty();
   $("position").textContent = `${index+1} / ${run.items.length}`;
   $("source").textContent = `${names[item.source] || item.source} · ${item.provider_position ? "Home #" + item.provider_position : item.type}`;
   $("author").textContent = `${item.author || item.host} · ${new Date(item.date).toLocaleDateString()}`;
@@ -350,13 +350,21 @@ card.addEventListener("touchend", e => {
   else steer(Math.sign(dx));
 }, {passive:false});
 
+function shouldSendYoutubeLike(item, rating) {
+  if (item.read_only || rating !== 1 || !run.youtube_likes || item.platform !== "youtube" || !item.player) return false;
+  return confirm("Also like this video on your connected YouTube account? Cancel keeps the rating here only.");
+}
+function ratingMessage(rating, pass, sent) {
+  if (sent) return "Liked here and on YouTube.";
+  if (pass) return "Liked here. YouTube did not confirm the like.";
+  return !rating ? "Local rating cleared." : rating > 0 ? "Liked in TPA" : "Disliked across feeds · TPA only";
+}
 async function rate(value) {
   const item = current();
   const view = await impression;
   if (!view) throw Error("Refresh to record this card first.");
   const rating = item.rating === value ? 0 : value;
-  const pass = !item.read_only && rating === 1 && !!run.youtube_likes && item.platform === "youtube" && !!item.player
-    && confirm("Also like this video on your connected YouTube account? Cancel keeps the rating here only.");
+  const pass = shouldSendYoutubeLike(item, rating);
   const result = await api("/feed/rating", {candidate_id:item.id, impression_id:view.id,
     rating, send_to_youtube:pass});
   // A live merge retains the playing card, while other feeds use its newer copy.
@@ -364,10 +372,8 @@ async function rate(value) {
     if (card.id === item.id) card.rating = result.rating;
   }
   if (current()?.id === item.id) showRating(current());
-  if (result.sent) return notify("Liked here and on YouTube.");
-  if (pass) return notify("Liked here. YouTube did not confirm the like.");
-  notify(!rating ? "Local rating cleared." : rating > 0 ? "Liked in TPA" : "Disliked across feeds · TPA only");
-  if (run.view_updated && !saved) await checkInbox(true);
+  notify(ratingMessage(rating, pass, result.sent));
+  if (!result.sent && !pass && run.view_updated && !saved) await checkInbox(true);
 }
 $("like").onclick = handle(() => rate(1));
 $("dislike").onclick = handle(() => rate(-1));

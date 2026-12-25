@@ -41,32 +41,24 @@ for (const key of socialSources) {
 }
 $("reloadApp").onclick = () => location.reload();
 $("buildViews").addEventListener("tpa-ready", updateViewControls);
-$("buildViews").addEventListener("tpa-result", async event => {
-  const result = JSON.parse(event.detail);
-  viewPending = !!result.pending;
-  const status = $("viewStatus");
-  status.dataset.result = "true";
-  updateViewControls();
-  if (viewPending) {
-    for (const key of socialSources) {
-      $("result-" + key).textContent = selectedViews().includes(key) ? "Checking…" : "";
-    }
-    status.textContent = "Checking " + selectedViews().map(k => names[k]).join(", ") + "…";
-    if (!$("viewsPanel").open) notify("Checking your account views…");
-    return;
+function renderPendingViews(status) {
+  for (const key of socialSources) {
+    $("result-" + key).textContent = selectedViews().includes(key) ? "Checking…" : "";
   }
+  status.textContent = "Checking " + selectedViews().map(k => names[k]).join(", ") + "…";
+  if (!$("viewsPanel").open) notify("Checking your account views…");
+}
+function collectViewFailures(states) {
   const failed = [];
   for (const key of socialSources) {
-    const state = result.states?.[key];
+    const state = states?.[key];
     $("result-" + key).textContent = Number.isInteger(state) ?
       state + (state === 1 ? " post" : " posts") : viewStates[state] || "";
     if (viewStates[state]) failed.push(names[key] + " · " + viewStates[state]);
   }
-  if (!result.count) {
-    status.textContent = viewErrors[result.error] || "No readable posts this time. Your last queue is unchanged.";
-    if (!$("viewsPanel").open) notify(status.textContent);
-    return;
-  }
+  return failed;
+}
+async function applyViewResult(result, failed, status) {
   try {
     const resume = channel === "social" && run?.view_updated && !saved && current();
     if (resume) await checkInbox(true);
@@ -81,6 +73,21 @@ $("buildViews").addEventListener("tpa-result", async event => {
     status.textContent = "Posts saved locally. Reload TPA to open your queue.";
     notify(status.textContent);
   }
+}
+$("buildViews").addEventListener("tpa-result", async event => {
+  const result = JSON.parse(event.detail);
+  viewPending = !!result.pending;
+  const status = $("viewStatus");
+  status.dataset.result = "true";
+  updateViewControls();
+  if (viewPending) return renderPendingViews(status);
+  const failed = collectViewFailures(result.states);
+  if (!result.count) {
+    status.textContent = viewErrors[result.error] || "No readable posts this time. Your last queue is unchanged.";
+    if (!$("viewsPanel").open) notify(status.textContent);
+    return;
+  }
+  await applyViewResult(result, failed, status);
 });
 updateViewControls();
 

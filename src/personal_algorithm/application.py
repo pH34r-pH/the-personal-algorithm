@@ -220,10 +220,14 @@ def create_private_app(
     github_http=None,
     oauth_http=None,
     youtube_http=None,
-    feed_http=None,
     leased_snapshot: LeasedSnapshot | None = None,
-    body_idle_timeout: float | None = None,
+    **options,
 ) -> FastAPI:
+    feed_http = options.pop("feed_http", None)
+    body_idle_timeout: float | None = options.pop("body_idle_timeout", None)
+    if options:
+        unexpected = ", ".join(sorted(options))
+        raise TypeError(f"create_private_app() got unexpected keyword arguments: {unexpected}")
     idle_timeout = settings.body_idle_timeout if body_idle_timeout is None else body_idle_timeout
     max_duration = settings.body_max_duration
     if leased_snapshot is not None:

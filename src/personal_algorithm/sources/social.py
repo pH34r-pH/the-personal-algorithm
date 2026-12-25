@@ -28,6 +28,17 @@ _VIDEO = r"[a-zA-Z0-9_-]{11}"
 _X_ASSIGNMENT = re.compile(r"window\.YTD\.(?:like|bookmark)\.part[0-9]+\s*=\s*")
 
 
+def _valid_host(parsed) -> bool:
+    host = parsed.hostname or ""
+    if ":" in host:
+        return bool(re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]+)?", parsed.netloc))
+    domain = host.removesuffix(".").encode("idna").decode()
+    return 0 < len(domain) <= 253 and "[" not in parsed.netloc and all(
+        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+        for label in domain.split(".")
+    )
+
+
 def clean_url(url: str) -> str:
     """Validate a browser destination, never a target for server-side fetching."""
     if not isinstance(url, str) or not url:
@@ -37,16 +48,8 @@ def clean_url(url: str) -> str:
         raise ValueError("Use a URL of up to 4096 characters without spaces or controls")
     try:
         parsed = urlsplit(url)
-        host = parsed.hostname or ""
         port = parsed.port
-        if ":" in host:
-            valid_host = re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]+)?", parsed.netloc)
-        else:
-            domain = host.removesuffix(".").encode("idna").decode()
-            valid_host = 0 < len(domain) <= 253 and "[" not in parsed.netloc and all(
-                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
-                for label in domain.split(".")
-            )
+        valid_host = _valid_host(parsed)
     except ValueError:
         raise ValueError("Invalid link address or port") from None
     if (parsed.scheme not in {"http", "https"} or not valid_host or port == 0
@@ -121,6 +124,15 @@ def _source_id(source: str, url: str) -> str:
     return hashlib.sha256(url.encode()).hexdigest()[:24]
 
 
+def _content_kind(source: str, path: str, is_video: bool) -> str:
+    if source == "tiktok" and "/photo/" in path:
+        return "image"
+    if (is_video or (source == "tiktok" and "/photo/" not in path)
+            or (source in {"instagram", "facebook"} and path.startswith("/reel/"))):
+        return "video"
+    return "link" if source == "web" else "post"
+
+
 def link_candidate(url: str, title: str = "", summary: str = "") -> Candidate:
     url = clean_url(url)
     source = platform(url)
@@ -135,12 +147,7 @@ def link_candidate(url: str, title: str = "", summary: str = "") -> Candidate:
     title = title.strip() or default_title
     if re.search(r"[\x00\ud800-\udfff]", title + summary):
         raise ValueError("Invalid title or summary")
-    kind = "link" if source == "web" else "post"
-    if (video or (source == "tiktok" and "/photo/" not in parts.path)
-            or (source in {"instagram", "facebook"} and parts.path.startswith("/reel/"))):
-        kind = "video"
-    if source == "tiktok" and "/photo/" in parts.path:
-        kind = "image"
+    kind = _content_kind(source, parts.path, video)
     return Candidate(
         id=f"{source}:{identifier}", source=source, source_id=identifier,
         canonical_url=url, title=title[:300], summary=summary.strip()[:2000] or None,
@@ -211,6 +218,22 @@ def _rows(text: str):
             raise ValueError("Invalid CSV format") from None
 
 
+def _extract_row_url(row: dict) -> object:
+    for key in ("url", "link", "Link", "href"):
+        if row.get(key):
+            return row[key]
+    for path in (("string_list_data", 0, "href"),
+                 ("string_map_data", "Saved on", "href"),
+                 ("attachments", 0, "data", 0, "external_context", "url")):
+        found = _get(row, *path)
+        if found:
+            return found
+    permalink = row.get("permalink")
+    if isinstance(permalink, str):
+        return "https://www.reddit.com" + permalink if permalink.startswith(("/r/", "/comments/")) else permalink
+    return None
+
+
 def _candidate(row) -> Candidate:
     if isinstance(row, str):
         return link_candidate(row)
@@ -223,22 +246,10 @@ def _candidate(row) -> Candidate:
     video = row.get("video id")
     if isinstance(video, str) and re.fullmatch(_VIDEO, video):
         return link_candidate(f"https://www.youtube.com/watch?v={video}", row.get("title", ""))
-    uri = row.get("uri")
-    if row.get("$type") == "app.bsky.feed.like":
-        uri = _get(row, "subject", "uri")
-    if isinstance(uri, str):
-        post = re.fullmatch(r"at://([\w.:-]+)/app\.bsky\.feed\.post/([\w.~-]+)", uri)
-        if post:
-            return link_candidate(f"https://bsky.app/profile/{post[1]}/post/{post[2]}")
-    url = (row.get("url") or row.get("link") or row.get("Link") or row.get("href")
-           or _get(row, "string_list_data", 0, "href")
-           or _get(row, "string_map_data", "Saved on", "href")
-           or _get(row, "attachments", 0, "data", 0, "external_context", "url"))
-    if not url and isinstance(row.get("permalink"), str):
-        url = row["permalink"]
-        if url.startswith(("/r/", "/comments/")):
-            url = "https://www.reddit.com" + url
-    return link_candidate(url, row.get("title", ""), row.get("summary", ""))
+    uri = _get(row, "subject", "uri") if row.get("$type") == "app.bsky.feed.like" else row.get("uri")
+    if isinstance(uri, str) and (post := re.fullmatch(r"at://([\w.:-]+)/app\.bsky\.feed\.post/([\w.~-]+)", uri)):
+        return link_candidate(f"https://bsky.app/profile/{post[1]}/post/{post[2]}")
+    return link_candidate(_extract_row_url(row), row.get("title", ""), row.get("summary", ""))
 
 
 def import_links(text: str) -> list[Candidate]:

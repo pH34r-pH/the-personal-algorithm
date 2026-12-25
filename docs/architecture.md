@@ -85,7 +85,11 @@ Implicit telemetry should be separately identified rather than masquerading as e
 
 ### Sources
 
-A source adapter emits Candidates. v0 sources: RSS/Atom, arXiv, GitHub.
+A source adapter emits Candidates. Sources include RSS/Atom, arXiv, GitHub,
+public YouTube and Bluesky feeds, authorized [X timeline reads](sources.md#x-following-timeline),
+owner-selected links and experimental local [account views](sources.md#account-views).
+A Google grant lets the owner choose channels to follow.
+The public uploads adapter fetches their videos independently of that grant.
 
 ### Store
 
@@ -93,17 +97,8 @@ Single-user deployments should begin with SQLite. Raw source payloads may option
 
 ### Ranker
 
-Reference ranker: deterministic weighted features. Likely early features:
-
-- semantic relevance
-- novelty
-- active-context relevance
-- source/author affinity
-- recency
-- saturation penalty
-- exploration allocation
-
-The final score and every contribution are persisted.
+The deterministic reference ranker combines recency, topic affinity and source
+affinity using the active policy. It persists the final score and each contribution.
 
 ### Policy
 
@@ -127,7 +122,15 @@ feedback into a candidate policy and compares two reference rankings.
 
 ### Presentation
 
-Private web UI consumes RankedCandidates. Source links remain canonical. Rendering full third-party content is optional and source-policy dependent.
+After storing the reference run, the [mobile feed](ui.md) applies a
+[personal score](contracts.md#feed-presentation-and-publication) using owner
+ratings and available home-page order. It rotates comparable cards across
+sources separately for the full pool and the latest account views.
+The browser filters by topic or platform, applies
+global ratings and steers the remaining queue with swipes. When new cards
+arrive, it can replace the unseen portion from a later run. Each shown card
+keeps its original run ID. Public pins point to independently published
+snapshots. Public pages read only profile and share records.
 
 ## Privacy boundary
 

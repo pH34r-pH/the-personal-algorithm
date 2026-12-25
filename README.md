@@ -32,15 +32,37 @@ records intended milestones.
 
 ## Quick start
 
+Run the private mobile feed and local public-page preview on a trusted computer.
+
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-pip install -e ".[dev]"
-cp config.example.json config.json
-personal-algorithm-ingest --config config.json
+python -m pip install -e .
+python -m personal_algorithm.local
 ```
 
-Run the development application with:
+On Windows use `.venv\Scripts\python.exe` for the last two commands and skip activation.
+Open [the feed](http://127.0.0.1:8000/app/) in your Edge profile. A new database
+starts empty. For sites where you have [permission for automated access](docs/sources.md#account-views),
+set up the experimental [My feeds extension](docs/ui.md#my-feeds) once. Choose
+**My feeds**, select the home pages and tap **Build my feed**. TPA combines
+their recommendations in **For You**. Each check is on demand.
+
+**Sources** also offers public channels and
+[optional Google and X connections](docs/application.md#local-social-connections).
+X API reads can use credits.
+
+Swipe up or down to browse, left for less or right for more. Heart and Dislike
+teach TPA which similar posts to favor or demote across feeds. **My page**
+manages themed shortlinks and eight pins.
+The [walkthrough](docs/ui.md) covers refresh, ranking, and sharing.
+
+This server trusts local clients. Keep it on loopback. Shortlinks become reachable
+by other people only on a [properly hosted instance](docs/application.md).
+For configured ingestion, replace the synthetic feed in a private copy of
+`config.example.json` and run `personal-algorithm-ingest --config config.json`.
+
+The separate in-memory development API is still available with:
 
 ```sh
 uvicorn personal_algorithm.api:app --host 127.0.0.1 --reload

@@ -6,7 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 
@@ -25,18 +25,32 @@ class OAuthSpec:
     scopes: tuple[str, ...]
 
 
+YOUTUBE_READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+YOUTUBE_LIKE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
+
 SPECS = {
     "google": OAuthSpec(
         "google", "Google / YouTube", "https://accounts.google.com/o/oauth2/v2/auth",
         "https://oauth2.googleapis.com/token", "https://openidconnect.googleapis.com/v1/userinfo",
-        ("openid", "https://www.googleapis.com/auth/youtube.readonly"),
+        ("openid", YOUTUBE_READ_SCOPE),
     ),
     "spotify": OAuthSpec(
         "spotify", "Spotify", "https://accounts.spotify.com/authorize",
         "https://accounts.spotify.com/api/token", "https://api.spotify.com/v1/me",
         ("user-read-private", "user-read-recently-played"),
     ),
+    "x": OAuthSpec(
+        "x", "X / Twitter", "https://x.com/i/oauth2/authorize",
+        "https://api.x.com/2/oauth2/token", "https://api.x.com/2/users/me",
+        ("tweet.read", "users.read", "offline.access"),
+    ),
 }
+
+
+def google_like_spec() -> OAuthSpec:
+    """Request the broader YouTube grant only on instances that enable ratings."""
+    google = SPECS["google"]
+    return replace(google, scopes=(*google.scopes, YOUTUBE_LIKE_SCOPE))
 
 
 class DelegatedProvider:
@@ -53,7 +67,8 @@ class DelegatedProvider:
 class DelegatedAuthorization:
     def __init__(self, spec, client_id, client_secret, redirect_uri, credentials, states):
         parsed = urlsplit(redirect_uri)
-        if (not client_id or not client_secret or parsed.scheme != "https" or not parsed.hostname
+        if (not client_id or not client_secret or not parsed.hostname
+                or (parsed.scheme != "https" and not states.permits_loopback(redirect_uri))
                 or parsed.query or parsed.fragment or parsed.username or parsed.password):
             raise ValueError("provider credentials and a fixed HTTPS callback are required")
         if not parsed.path.endswith(f"/connections/{spec.id}/callback"):
@@ -97,6 +112,8 @@ class DelegatedAuthorization:
         )
         identity_response.raise_for_status()
         identity = identity_response.json()
+        if self.spec.id == "x":
+            identity = identity["data"]
         account_id = identity.get("sub" if self.spec.id == "google" else "id")
         if not isinstance(account_id, str) or not account_id:
             raise ValueError("provider identity missing")
@@ -136,7 +153,7 @@ class DelegatedAuthorization:
         self.credentials.put(self.spec.id, secret["account_id"], json.dumps(secret))
 
     def _token_request(self, data: dict):
-        if self.spec.id == "spotify":
+        if self.spec.id in ("spotify", "x"):
             return self.http.post(self.spec.token, data=data, auth=(self.client_id, self.client_secret))
         return self.http.post(self.spec.token, data={**data, "client_id": self.client_id,
                                                      "client_secret": self.client_secret})

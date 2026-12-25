@@ -4,6 +4,19 @@ Typed sources answer **where can candidates be acquired?** Provider connections 
 
 The Personal Algorithm keeps those concepts separate.
 
+Public feeds and [selected links](sources.md#selected-links) work without a
+provider connection. The Google picker requests `openid` and `youtube.readonly`.
+Optional [YouTube like forwarding](application.md#youtube-discovery) requires
+a separately enabled write grant. Other ratings stay local.
+
+The [X following timeline](sources.md#x-following-timeline) uses `tweet.read`,
+`users.read` and `offline.access`. A requested read can refresh an expired
+token. TikTok and Instagram have no OAuth connector here.
+
+The local [account view reader](sources.md#account-views) uses the signed-in
+Edge profile on demand. It needs site-specific permission and creates no
+provider connection or token. The extension sends no account reactions.
+
 ## Four boundaries
 
 ### Instance authentication
@@ -48,7 +61,10 @@ OAuth/App tokens must not be written into:
 - repository files;
 - portable Personal Algorithm exports.
 
-The current milestone defines an opaque CredentialStore interface only. An encrypted implementation and deployment key-management decision must land before authenticated providers are usable outside tests.
+Hosted OAuth uses [Azure Key Vault](azure-key-vault.md) for token material and
+keeps opaque references in SQLite. The [local Google and X launcher](application.md#local-social-connections)
+keeps credentials and connection records in memory. A connection flag reflects
+stored consent. Only a provider request can confirm current access.
 
 ## Bootstrap and ranking policy
 

@@ -9,17 +9,18 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, FastAPI
 
 from .archive_api import create_archive_router
 from .archives import ArchiveInbox
 from .azure_blob_snapshot import configured_blob_snapshot
 from .azure_credentials import AzureKeyVaultCredentialStore
 from .bootstrap import BootstrapCoordinator
+from .config import load_config
 from .connections import ConnectionStore
 from .connections_api import create_connections_router
-from .delegated_auth import SPECS, DelegatedAuthorization, DelegatedProvider
+from .delegated_auth import SPECS, DelegatedAuthorization, DelegatedProvider, google_like_spec
+from .feed import create_feed_router, private_request
 from .fenced_http import FencedHttpGate
 from .github_auth import GitHubAuthorization
 from .github_provider import GitHubProvider
@@ -28,6 +29,7 @@ from .leased_snapshot import LeasedSnapshot
 from .oauth_state import DurableAuthorizationStateStore
 from .private_api import protect
 from .provider_registry import ProviderRegistry
+from .sharing import create_public_router, create_sharing_router
 from .store import Store
 from .ui import create_ui_router
 from .youtube_discovery import create_youtube_router
@@ -53,6 +55,12 @@ class ApplicationSettings:
     archive_max_bytes: int = 50 * 1024 * 1024 * 1024
     body_idle_timeout: float = 120.0
     body_max_duration: float | None = None
+    feed_config: str = ""
+    youtube_likes: bool = False
+    x_client_id: str = ""
+    x_client_secret: str = ""
+    x_redirect_uri: str = ""
+    local_oauth: bool = False
 
     @classmethod
     def from_env(cls) -> ApplicationSettings:
@@ -66,12 +74,17 @@ class ApplicationSettings:
         raw_max_duration = os.getenv("TPA_BODY_MAX_DURATION", "")
         return cls(
             **required,
+            feed_config=os.getenv("TPA_CONFIG", ""),
+            youtube_likes=os.getenv("TPA_YOUTUBE_LIKES") == "1",
             key_vault_url=os.getenv("TPA_KEY_VAULT_URL", ""),
             github_client_id=os.getenv("TPA_GITHUB_CLIENT_ID", ""),
             github_client_secret=os.getenv("TPA_GITHUB_CLIENT_SECRET", ""),
             google_client_id=os.getenv("TPA_GOOGLE_CLIENT_ID", ""),
             google_client_secret=os.getenv("TPA_GOOGLE_CLIENT_SECRET", ""),
             google_redirect_uri=os.getenv("TPA_GOOGLE_REDIRECT_URI", ""),
+            x_client_id=os.getenv("TPA_X_CLIENT_ID", ""),
+            x_client_secret=os.getenv("TPA_X_CLIENT_SECRET", ""),
+            x_redirect_uri=os.getenv("TPA_X_REDIRECT_URI", ""),
             spotify_client_id=os.getenv("TPA_SPOTIFY_CLIENT_ID", ""),
             spotify_client_secret=os.getenv("TPA_SPOTIFY_CLIENT_SECRET", ""),
             spotify_redirect_uri=os.getenv("TPA_SPOTIFY_REDIRECT_URI", ""),
@@ -125,7 +138,9 @@ def _build_services(settings: ApplicationSettings, credentials, github_http, oau
 
 
 def _build_services_for_store(settings, store, credentials, github_http, oauth_http):
-    connection_store = ConnectionStore(store)
+    # A local, process-only secret store must not leave apparent connections on disk.
+    connection_store = ConnectionStore(Store() if settings.local_oauth and not settings.key_vault_url
+                                       else store)
     bootstrap = BootstrapCoordinator(store)
     archive_inbox = ArchiveInbox(
         store, settings.archive_dir, max_bytes=settings.archive_max_bytes
@@ -135,6 +150,8 @@ def _build_services_for_store(settings, store, credentials, github_http, oauth_h
     )
     delegated = {}
     for provider_id, spec in SPECS.items():
+        if provider_id == "google" and settings.youtube_likes:
+            spec = google_like_spec()
         client_id = getattr(settings, f"{provider_id}_client_id")
         client_secret = getattr(settings, f"{provider_id}_client_secret")
         redirect_uri = getattr(settings, f"{provider_id}_redirect_uri")
@@ -143,7 +160,7 @@ def _build_services_for_store(settings, store, credentials, github_http, oauth_h
         credential_store = credentials or AzureKeyVaultCredentialStore(settings.key_vault_url)
         delegated[provider_id] = DelegatedAuthorization(
             spec, client_id, client_secret, redirect_uri, credential_store,
-            DurableAuthorizationStateStore(store),
+            DurableAuthorizationStateStore(connection_store.store, allow_loopback=settings.local_oauth),
         )
         if oauth_http is not None:
             delegated[provider_id].http = oauth_http
@@ -151,9 +168,19 @@ def _build_services_for_store(settings, store, credentials, github_http, oauth_h
     return store, connection_store, bootstrap, archive_inbox, github, registry, github_auth, delegated
 
 
-def _include_private_routers(app: FastAPI, settings: ApplicationSettings, services, youtube_http=None) -> None:
+def _include_private_routers(app: FastAPI, settings: ApplicationSettings, services,
+                             youtube_http=None, feed_http=None) -> None:
     store, connection_store, bootstrap, archive_inbox, github, registry, github_auth, delegated = services
     auth = InstanceAuth(owner_object_id=settings.owner_object_id)
+    config = load_config(settings.feed_config) if settings.feed_config else None
+    feed = APIRouter(dependencies=[Depends(private_request)])
+    feed.include_router(create_feed_router(
+        store, config, http=feed_http, connections=connection_store,
+        google=delegated.get("google"), youtube_http=youtube_http, x_auth=delegated.get("x"),
+        local_views=settings.local_oauth,
+    ))
+    feed.include_router(create_sharing_router(store))
+    app.include_router(protect(feed, auth))
     app.include_router(
         protect(
             create_connections_router(
@@ -186,46 +213,6 @@ def _include_private_routers(app: FastAPI, settings: ApplicationSettings, servic
     )
 
 
-def _landing_html() -> str:
-    return """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>The Personal Algorithm</title>
-<style>
-:root{color-scheme:dark;font-family:Georgia,serif}*{box-sizing:border-box}body{margin:0;background:#f0eadc;color:#171717}
-main{width:min(760px,calc(100% - 28px));margin:auto;padding:38px 0 90px}header{border-bottom:3px double #171717;padding-bottom:20px;margin-bottom:34px}
-.kicker,.meta,.action{font-family:ui-monospace,monospace}.kicker{font-size:.72rem;letter-spacing:.13em;text-transform:uppercase}
-h1{font-size:clamp(2.7rem,8vw,5.5rem);line-height:.88;letter-spacing:-.055em;margin:.2em 0}.lede{font-size:1.12rem;line-height:1.55;max-width:650px}
-nav{display:flex;gap:18px;flex-wrap:wrap;margin-top:20px;font-family:ui-monospace,monospace;font-size:.82rem}a{color:inherit}
-.top8{margin:34px 0 44px;border-top:1px solid #171717;border-bottom:1px solid #171717;padding:18px 0 22px}.top8-head{display:flex;justify-content:space-between;gap:16px;align-items:baseline;margin-bottom:14px}.top8 h2{font-size:1.45rem;margin:0}.top8-note{font: .68rem ui-monospace,monospace;color:#6b675f}.top8-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.pin{aspect-ratio:1;border:1px solid #171717;background:#fffdf6;padding:9px;display:flex;flex-direction:column;justify-content:space-between;text-decoration:none}.pin-thumb{flex:1;min-height:68px;background:repeating-linear-gradient(45deg,#d8d2c5,#d8d2c5 8px,#eee8dc 8px,#eee8dc 16px);margin-bottom:8px}.pin span{font:700 .64rem ui-monospace,monospace;line-height:1.25}.feed{display:grid;gap:30px}.unit{background:#fffdf6;border:1px solid #171717;box-shadow:5px 5px 0 #171717}
-.content{padding:22px}.meta{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:#62605a}.unit h2{font-size:1.65rem;margin:.35em 0}.unit p{line-height:1.55}
-.preview{height:150px;border:1px solid #b9b4a8;background:repeating-linear-gradient(135deg,#ded8cb,#ded8cb 14px,#eae5da 14px,#eae5da 28px);display:grid;place-items:center;font:700 .72rem ui-monospace,monospace;letter-spacing:.12em;color:#6d685f}
-.actions{border-top:1px solid #171717;display:grid;grid-template-columns:repeat(4,1fr);font-family:ui-monospace,monospace}
-.action{border:0;border-right:1px solid #171717;background:#f8f3e8;padding:12px 8px;text-align:center;font-size:.74rem}.action:last-child{border-right:0}.publish{background:#171717;color:#f8f3e8}
-.note{margin-top:36px;border-top:1px dotted #171717;padding-top:18px;font-size:.9rem;line-height:1.55}
-@media(max-width:560px){.top8-grid{grid-template-columns:repeat(2,1fr)}.actions{grid-template-columns:1fr 1fr}.action:nth-child(2){border-right:0}.action:nth-child(-n+2){border-bottom:1px solid #171717}}
-</style></head><body><main><header><div class="kicker">A small personal web · curated by an algorithm, governed by a person</div>
-<h1>The Personal<br>Algorithm</h1>
-<p class="lede">A self-hosted feed that learns what deserves your attention without owning it. The private algorithm gathers and ranks; this public page is what its owner deliberately chooses to publish.</p>
-<nav><a href="/app/">open my private algorithm ↗</a><a href="#feed">published feed ↓</a></nav></header>
-<section class="top8"><div class="top8-head"><h2>Top 8</h2><span class="top8-note">pinned by the owner · not ranked</span></div><div class="top8-grid">
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>01 · a favorite thing</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>02 · keep this close</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>03 · worth your time</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>04 · perennial</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>05 · rabbit hole</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>06 · changed my mind</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>07 · show a friend</span></a>
-<a class="pin" href="#feed"><div class="pin-thumb"></div><span>08 · just because</span></a>
-</div></section>
-<section class="feed" id="feed">
-<article class="unit"><div class="content"><div class="meta">video · example published item</div><div class="preview">MEDIA PREVIEW</div><h2>A thing worth passing along</h2><p>Each unit can be a video, link, paper, image, note, or other candidate surfaced by the private algorithm. Publication is an explicit human choice.</p></div>
-<div class="actions"><button class="action">🙂 react</button><button class="action">↗ share</button><button class="action">☆ save</button><button class="action publish">↑ publish</button></div></article>
-<article class="unit"><div class="content"><div class="meta">link · example published item</div><h2>The feed is a garden, not a firehose.</h2><p>Web 1.0 ownership with useful Web 2.0 affordances: durable pages and links, plus lightweight reactions, sharing, bookmarks, and deliberate promotion from private discovery to public curation.</p></div>
-<div class="actions"><button class="action">✨ react</button><button class="action">↗ share</button><button class="action">★ saved</button><button class="action publish">↑ publish</button></div></article>
-</section>
-<p class="note"><strong>Public by choice.</strong> React, share, and save are ordinary reader actions. Publish is different: it is an owner action that promotes a selected item from the private Personal Algorithm into this public feed.</p>
-</main></body></html>"""
-
-
 def create_private_app(
     settings: ApplicationSettings,
     *,
@@ -233,6 +220,7 @@ def create_private_app(
     github_http=None,
     oauth_http=None,
     youtube_http=None,
+    feed_http=None,
     leased_snapshot: LeasedSnapshot | None = None,
     body_idle_timeout: float | None = None,
 ) -> FastAPI:
@@ -250,6 +238,8 @@ def create_private_app(
         try:
             yield
         finally:
+            if services[1].store is not services[0]:
+                services[1].store.connection.close()
             if leased_snapshot is not None:
                 await asyncio.to_thread(services[0].connection.close)
 
@@ -259,7 +249,7 @@ def create_private_app(
         lifespan=lifespan,
     )
     app.state.store = services[0]
-    _include_private_routers(app, settings, services, youtube_http)
+    _include_private_routers(app, settings, services, youtube_http, feed_http)
     if leased_snapshot is not None:
         app.add_middleware(
             FencedHttpGate,
@@ -270,9 +260,7 @@ def create_private_app(
             body_max_duration=max_duration,
         )
 
-    @app.get("/", response_class=HTMLResponse)
-    def landing() -> str:
-        return _landing_html()
+    app.include_router(create_public_router(services[0]))
 
     @app.get("/health")
     def health() -> dict[str, str]:

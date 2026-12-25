@@ -7,6 +7,7 @@ hermetic and alternative transports can be supplied later.
 from __future__ import annotations
 
 import hashlib
+import io
 from datetime import UTC, datetime
 from time import struct_time
 from typing import Any
@@ -39,7 +40,8 @@ def parse_feed(
     discovered_at: datetime | None = None,
 ) -> tuple[Candidate, ...]:
     discovered_at = discovered_at or datetime.now(UTC)
-    parsed = feedparser.parse(content)
+    # The response is data. Never let feedparser interpret it as a local filename.
+    parsed = feedparser.parse(io.BytesIO(content))
     if parsed.bozo and not parsed.entries:
         raise FeedError(f"invalid RSS/Atom feed: {parsed.bozo_exception}")
 
@@ -89,10 +91,11 @@ def fetch_feed(
     feed_url: str,
     *,
     timeout: float = 15.0,
+    http: httpx.Client | None = None,
     discovered_at: datetime | None = None,
 ) -> tuple[Candidate, ...]:
     try:
-        response = httpx.get(
+        response = (http or httpx).get(
             feed_url,
             timeout=timeout,
             follow_redirects=True,

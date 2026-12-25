@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <title>Sample channel</title>
+  <entry>
+    <id>yt:video:invalid/path</id>
+    <title>Invalid ID</title>
+    <link href="https://example.invalid/skip"/>
+  </entry>
+  <entry>
+    <id>yt:video:ABC12345-_6</id>
+    <title>A night in the observatory</title>
+    <author><name>Sample astronomer</name></author>
+    <published>2026-01-01T10:00:00Z</published>
+    <link href="https://example.invalid/untrusted"/>
+    <media:group>
+      <media:description>Learn to see the stars.</media:description>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:12345678901</id>
+    <title>Another video</title>
+    <link href="https://example.invalid/other"/>
+  </entry>
+</feed>

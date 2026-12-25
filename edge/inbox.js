@@ -20,9 +20,33 @@ const reload = document.getElementById("refresh");
 const sources = ["youtube","tiktok","instagram","twitter"];
 let reading = false;
 const update = value => trigger.dispatchEvent(new CustomEvent("tpa-result", {detail:JSON.stringify(value)}));
+function summarizeViewResults(selected, results) {
+  const states = {}, pages = {};
+  for (const key of selected) {
+    const result = results[key];
+    states[key] = result?.state || "unavailable";
+    if (result?.state === "ready" && result.items.length) {
+      pages[key] = result.items;
+      states[key] = result.items.length;
+    }
+  }
+  return {states, pages};
+}
+
+function canTriggerViews(event) {
+  if (!event.isTrusted || reading || location.href !== home || document.hidden) return false;
+  return !(event.currentTarget === reload && reload.dataset.mode !== "views");
+}
+
+async function saveViewPages(pages) {
+  return fetch("/feed/views", {
+    method:"POST", mode:"same-origin", redirect:"error",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify({sources:pages})
+  });
+}
+
 async function buildViews(event) {
-  if (!event.isTrusted || reading || location.href !== home || document.hidden) return;
-  if (event.currentTarget === reload && reload.dataset.mode !== "views") return;
+  if (!canTriggerViews(event)) return;
   const selected = sources.filter(key => document.getElementById("view-" + key)?.checked);
   if (!selected.length) return update({error:"selection"});
   reading = true;
@@ -31,21 +55,10 @@ async function buildViews(event) {
     update({pending:true});
     const data = await request;
     if (!data?.results) return update({error:data?.error || "unavailable"});
-    const states = {}, pages = {};
-    for (const key of selected) {
-      const result = data.results[key];
-      states[key] = result?.state || "unavailable";
-      if (result?.state === "ready" && result.items.length) {
-        pages[key] = result.items;
-        states[key] = result.items.length;
-      }
-    }
+    const {states, pages} = summarizeViewResults(selected, data.results);
     if (!Object.keys(pages).length) return update({states, count:0});
     if (!trigger.isConnected || location.href !== home) return;
-    const response = await fetch("/feed/views", {
-      method:"POST", mode:"same-origin", redirect:"error",
-      headers:{"Content-Type":"application/json"}, body:JSON.stringify({sources:pages})
-    });
+    const response = await saveViewPages(pages);
     if (!response.ok) return update({error:"save"});
     update({states, count:(await response.json()).count});
   } catch { update({error:"unavailable"}); }

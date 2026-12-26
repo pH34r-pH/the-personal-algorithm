@@ -23,7 +23,7 @@ HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src https://cdn.bsky.app https://i.ytimg.com; "
+        "font-src data:; connect-src 'self'; img-src https://cdn.bsky.app https://i.ytimg.com; "
         "frame-src https://www.youtube-nocookie.com https://www.tiktok.com "
         f"{' '.join(POST_FRAME_ORIGINS)}; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -114,8 +114,9 @@ def create_sharing_router(store: Store) -> APIRouter:
 
 
 def page(title: str, body: str, *, theme: str = "tomato", meta: str = "") -> HTMLResponse:
-    # Both sheets are inlined, tokens first: the CSP blocks linked and imported stylesheets.
-    style = "".join((WEB / name).read_text(encoding="utf-8") for name in ("tokens.css", "style.css"))
+    # Keep the page self-contained, including the licensed Latin display font.
+    sheets = ("tokens.css", "brygada.css", "style.css")
+    style = "".join((WEB / name).read_text(encoding="utf-8") for name in sheets)
     return HTMLResponse(f"""<!doctype html>
 <html lang="en" data-register="folio" data-theme="light"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">

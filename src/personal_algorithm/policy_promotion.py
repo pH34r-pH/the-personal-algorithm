@@ -16,6 +16,7 @@ from .ranking_runs import RankingInput
 from .replay_outcomes import PinnedFile, compare_outcomes
 from .replay_source_use import (
     _DIGEST,
+    ActivationReview,
     ReplaySourceInput,
     _matches,
     _source_time,
@@ -36,8 +37,11 @@ COMPARISON_FILES = ("input", "source-use", "candidate", "outcomes", "outcome-sou
 
 
 def load_approval(pinned: PinnedFile, action: str, now: datetime) -> dict:
+    approval = pinned.read()
     fields = PROMOTION if action == "promote" else ROLLBACK
-    approval = _object(pinned.read(), COMMON | fields, "operator approval")
+    if action == "rollback" and "activation_source_use_sha256" in approval:
+        fields = ROLLBACK | {"activation_source_use_sha256"}
+    _object(approval, COMMON | fields, "operator approval")
     if (type(approval["schema_version"]) is not int or approval["schema_version"] != 1
             or approval["action"] != action or not _text(approval["operator_id"])
             or _source_time(approval["decided_at"]) > now):
@@ -65,10 +69,10 @@ def _check_activation_source_use(approval, frozen_review, activation_review, now
     expiry = min(_source_time(row["fresh_until"]) for row in reviewed["sources"])
     if expiry <= now:
         raise ValueError("Activation source review has expired")
-    return expiry.isoformat()
+    return ActivationReview(frozen_review.sha256, activation_review.sha256, expiry.isoformat())
 
 
-def reviewed_target(approval, files, now) -> tuple[RankingInput, str]:
+def reviewed_target(approval, files, now) -> tuple[RankingInput, ActivationReview]:
     for kind, field in (("candidate", "candidate_sha256"), ("comparison", "comparison_sha256"),
                         ("activation-source-use", "activation_source_use_sha256")):
         if files[kind].sha256 != approval[field]:
@@ -89,8 +93,22 @@ def reviewed_target(approval, files, now) -> tuple[RankingInput, str]:
     snapshot = RankingInput.freeze("policy", asdict(policy))
     if snapshot.sha256 != approval["policy_sha256"]:
         raise ValueError("Approved target differs from the exact replay policy")
-    expiry = _check_activation_source_use(approval, files["source-use"], files["activation-source-use"], now)
-    return snapshot, expiry
+    return snapshot, _check_activation_source_use(
+        approval, files["source-use"], files["activation-source-use"], now,
+    )
+
+
+def _review_restore(approval, files, now) -> ActivationReview | None:
+    """Check fresh permissions against the exact membership of the earlier activation."""
+    digest = approval.get("activation_source_use_sha256")
+    if digest is None and not files:
+        # Only the database can tell whether this is the original, unlearned policy.
+        return None
+    if (approval["restore_approval_sha256"] is None
+            or set(files) != {"source-use", "activation-source-use"}
+            or files["activation-source-use"].sha256 != digest):
+        raise ValueError("Rollback requires the retained and newly approved source reviews")
+    return _check_activation_source_use(approval, files["source-use"], files["activation-source-use"], now)
 
 
 def _pinned(value) -> PinnedFile:
@@ -103,11 +121,15 @@ def _change(config_path, command, approval_file, files, now) -> dict:
     database = Path(config.database).resolve()
     if database != Path(approval["database"]):
         raise ValueError("Operator approval does not identify the local database")
-    promoted, valid_until = reviewed_target(approval, files, now) if command == "promote" else (None, None)
+    promoted = None
+    if command == "promote":
+        promoted, review = reviewed_target(approval, files, now)
+    else:
+        review = _review_restore(approval, files, now)
     store = Store(database)
     try:
         changed = store.record_ranking_policy_change(
-            config.policy, approval_file.sha256, approval, promoted=promoted, valid_until=valid_until, now=now,
+            config.policy, approval_file.sha256, approval, promoted=promoted, review=review, now=now,
         )
     finally:
         store.connection.close()
@@ -124,6 +146,8 @@ def main() -> int:
     rollback = commands.add_parser("rollback")
     for command in (promote, rollback):
         command.add_argument("--approval", nargs=2, metavar=("FILE", "SHA256"), required=True)
+    for name in ("source-use", "activation-source-use"):
+        rollback.add_argument(f"--{name}", nargs=2, metavar=("FILE", "SHA256"))
     promotion_inputs = (*COMPARISON_FILES, "forecasts", "comparison", "activation-source-use")
     for name in promotion_inputs:
         promote.add_argument(f"--{name}", nargs=2, metavar=("FILE", "SHA256"), required=name != "forecasts")

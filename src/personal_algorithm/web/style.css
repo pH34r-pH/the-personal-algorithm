@@ -212,5 +212,23 @@ body>#status{bottom:auto;top:52px;pointer-events:none}
   #empty .art{display:none}
 }
 @media(max-height:510px){
-  .desk{height:610px}
+  .desk{max-width:960px;padding-block:env(safe-area-inset-top) env(safe-area-inset-bottom)}
+  #card{overflow-y:auto;touch-action:pan-y pinch-zoom}
+  #card .controls{position:static;display:flex;flex-direction:row;justify-content:space-around}
+  #card .controls button{height:auto;min-width:var(--touch-min)}
+  #card .controls svg{width:26px;height:26px;padding:3px}
+  #card #story{position:static;padding-inline:var(--sp-4);background:#111a18cc}
+  #story h1{font-size:1.1rem;margin:0}
+  #card .byline{position:static;padding-block:var(--sp-2)}
+  #card #media{position:relative;height:140px;z-index:auto}
+  #card #media:empty{display:none}
+  #card #media .play{bottom:35%}
+}
+@media(max-height:510px) and (min-width:600px){
+  #card{display:grid;grid-template-columns:40% minmax(0,1fr);grid-template-rows:auto 1fr auto}
+  #card #media{grid-row:1/4;grid-column:1;height:auto;min-height:140px}
+  #card #media:empty{display:block}
+  #card .byline,#card #story,#card .controls{grid-column:2}
+  #card #story{overflow:auto;min-height:64px}
+  #card .controls{grid-row:3}
 }

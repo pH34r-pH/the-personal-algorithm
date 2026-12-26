@@ -60,20 +60,48 @@ approval. A repeated approved command keeps one transition. An expired
 policy stops subsequent ingestion until a current reviewed policy is
 activated or the operator rolls back.
 
+Approvals cannot predate the latest transition. Each activation of a
+derived policy needs a decision strictly later than that transition.
+
 ## Roll back
 
 Freeze a new approval with `action: rollback`, the same common identity
 and configuration fields, the current status as the previous state, and
-the intended prior `policy_sha256`. Omit the three promotion evidence fields.
-Use `restore_approval_sha256` to identify an earlier retained transition.
-Set it to null to restore the original policy snapshot recorded by the first
-promotion. A restored policy retains its original validity window. Review
-current source rights before restoring a prior derived policy.
+the intended prior `policy_sha256`. Omit `candidate_sha256` and `comparison_sha256`.
+
+### Restore the original configuration
+
+Set `restore_approval_sha256` to null to restore the original policy snapshot
+recorded by the first promotion. Omit `activation_source_use_sha256`. The
+original policy remains available even if the derived policy expired.
 
 ```sh
 python -m personal_algorithm.policy_promotion --config "$config" rollback \
   --approval "$rollback" "$rollback_sha"
 ```
+
+### Restore a derived policy
+
+Set `restore_approval_sha256` to the retained approval digest for the
+target policy. Supply the activation review recorded by that transition
+as `--source-use`. For older rollbacks that lack an activation digest,
+select the original promotion of that policy.
+
+Obtain new private `derive` decisions for every original source and input
+digest, using the same activation purpose as for promotion. A new decision
+must follow both the retained and the currently active transition. Set
+`activation_source_use_sha256` in the new approval to the digest of this
+current review. A denial, expired grant, missing source or changed file
+blocks the restore. The earlier of the retained and current deadlines
+limits the restored policy.
+
+```sh
+python -m personal_algorithm.policy_promotion --config "$config" rollback \
+  --approval "$rollback" "$rollback_sha" --source-use "$retained" "$retained_sha" \
+  --activation-source-use "$activation" "$activation_sha"
+```
+
+### Check the result
 
 The receipt identifies the approval and resulting policy by digest. Keep
 the exact approved files and transition history in private storage. Repeat

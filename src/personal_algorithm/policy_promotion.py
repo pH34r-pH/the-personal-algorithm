@@ -36,8 +36,11 @@ COMPARISON_FILES = ("input", "source-use", "candidate", "outcomes", "outcome-sou
 
 
 def load_approval(pinned: PinnedFile, action: str, now: datetime) -> dict:
+    approval = pinned.read()
     fields = PROMOTION if action == "promote" else ROLLBACK
-    approval = _object(pinned.read(), COMMON | fields, "operator approval")
+    if action == "rollback" and "activation_source_use_sha256" in approval:
+        fields = ROLLBACK | {"activation_source_use_sha256"}
+    _object(approval, COMMON | fields, "operator approval")
     if (type(approval["schema_version"]) is not int or approval["schema_version"] != 1
             or approval["action"] != action or not _text(approval["operator_id"])
             or _source_time(approval["decided_at"]) > now):
@@ -93,6 +96,21 @@ def reviewed_target(approval, files, now) -> tuple[RankingInput, str]:
     return snapshot, expiry
 
 
+def _review_restore(approval, files, now) -> tuple[str | None, str | None]:
+    """Check fresh permissions against the exact membership of the earlier activation."""
+    digest = approval.get("activation_source_use_sha256")
+    if digest is None and not files:
+        # Only the database can tell whether this is the original, unlearned policy.
+        return None, None
+    if (approval["restore_approval_sha256"] is None
+            or set(files) != {"source-use", "activation-source-use"}
+            or files["activation-source-use"].sha256 != digest):
+        raise ValueError("Rollback requires the retained and newly approved source reviews")
+    historical = files["source-use"]
+    expiry = _check_activation_source_use(approval, historical, files["activation-source-use"], now)
+    return historical.sha256, expiry
+
+
 def _pinned(value) -> PinnedFile:
     return PinnedFile(Path(value[0]), value[1])
 
@@ -103,11 +121,16 @@ def _change(config_path, command, approval_file, files, now) -> dict:
     database = Path(config.database).resolve()
     if database != Path(approval["database"]):
         raise ValueError("Operator approval does not identify the local database")
-    promoted, valid_until = reviewed_target(approval, files, now) if command == "promote" else (None, None)
+    promoted = reviewed_from = None
+    if command == "promote":
+        promoted, valid_until = reviewed_target(approval, files, now)
+    else:
+        reviewed_from, valid_until = _review_restore(approval, files, now)
     store = Store(database)
     try:
         changed = store.record_ranking_policy_change(
-            config.policy, approval_file.sha256, approval, promoted=promoted, valid_until=valid_until, now=now,
+            config.policy, approval_file.sha256, approval, promoted=promoted,
+            reviewed_from=reviewed_from, valid_until=valid_until, now=now,
         )
     finally:
         store.connection.close()
@@ -124,6 +147,8 @@ def main() -> int:
     rollback = commands.add_parser("rollback")
     for command in (promote, rollback):
         command.add_argument("--approval", nargs=2, metavar=("FILE", "SHA256"), required=True)
+    for name in ("source-use", "activation-source-use"):
+        rollback.add_argument(f"--{name}", nargs=2, metavar=("FILE", "SHA256"))
     promotion_inputs = (*COMPARISON_FILES, "forecasts", "comparison", "activation-source-use")
     for name in promotion_inputs:
         promote.add_argument(f"--{name}", nargs=2, metavar=("FILE", "SHA256"), required=name != "forecasts")

@@ -31,6 +31,7 @@ from .models import (
     ScoreContribution,
 )
 from .ranking_runs import RankingInput, RankingMember, RankingRun, replay_ranking_run
+from .replay_source_use import _source_time
 from .serialization import candidate_from_dict, policy_from_dict, ranked_to_dict
 from .snapshot_validation import validate_snapshot
 
@@ -820,7 +821,8 @@ class Store:
             snapshot = self._policy_snapshot(connection, latest["policy_sha256"])
             return policy_from_dict(snapshot.load("policy"))
 
-    def _restore_policy(self, connection, approval_sha256: str | None) -> tuple[RankingInput, str | None]:
+    def _restore_policy(self, connection, approval, reviewed_from, review_expiry):
+        approval_sha256 = approval["restore_approval_sha256"]
         if approval_sha256 is None:
             first = connection.execute(
                 "SELECT previous_policy_sha256 FROM ranking_policy_changes ORDER BY sequence LIMIT 1",
@@ -829,16 +831,29 @@ class Store:
                 raise ValueError("no policy transition is available to roll back")
             return self._policy_snapshot(connection, first["previous_policy_sha256"]), None
         prior = connection.execute(
-            "SELECT policy_sha256, valid_until FROM ranking_policy_changes WHERE approval_sha256 = ?",
+            "SELECT policy_sha256, valid_until, approval_json FROM ranking_policy_changes WHERE approval_sha256 = ?",
             (approval_sha256,),
         ).fetchone()
         if prior is None:
             raise ValueError("rollback must name a retained policy transition")
-        return self._policy_snapshot(connection, prior["policy_sha256"]), prior["valid_until"]
+        snapshot = self._policy_snapshot(connection, prior["policy_sha256"])
+        retained = json.loads(prior["approval_json"])
+        if prior["valid_until"] is None:
+            if retained["action"] != "rollback" or reviewed_from is not None:
+                raise ValueError("Unexpected source review for the original policy")
+            return snapshot, None
+        if (reviewed_from is None or review_expiry is None
+                or reviewed_from != retained.get("activation_source_use_sha256")
+                or not approval.get("activation_source_use_sha256")
+                or _source_time(approval["decided_at"]) <= _source_time(retained["decided_at"])):
+            raise ValueError("Derived rollback requires a new review of the retained sources")
+        expiry = min(_source_time(prior["valid_until"]), _source_time(review_expiry))
+        return snapshot, expiry.isoformat()
 
     def record_ranking_policy_change(
         self, default: Policy, approval_sha: str, approval: dict, *,
-        promoted: RankingInput | None = None, valid_until: str | None = None, now: datetime | None = None,
+        promoted: RankingInput | None = None, valid_until: str | None = None,
+        reviewed_from: str | None = None, now: datetime | None = None,
     ) -> bool:
         """Append an approved policy transition in the same transaction as its inputs."""
         saved = json.dumps(approval, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -860,9 +875,16 @@ class Store:
                 raise ValueError("reviewed starting policy is no longer active")
             target = promoted
             if approval["action"] == "rollback":
-                target, valid_until = self._restore_policy(connection, approval["restore_approval_sha256"])
+                target, valid_until = self._restore_policy(connection, approval, reviewed_from, valid_until)
             elif valid_until is None:
                 raise ValueError("promoted policy requires a current source-use deadline")
+            if latest is not None:
+                last_decision = _source_time(json.loads(latest["approval_json"])["decided_at"])
+                decision = _source_time(approval["decided_at"])
+                if decision < last_decision:
+                    raise ValueError("Operator approval predates the last transition")
+                if valid_until is not None and decision == last_decision:
+                    raise ValueError("Derived activation requires a decision after the last transition")
             if target is None or target.sha256 != approval["policy_sha256"] or target.sha256 == previous.sha256:
                 raise ValueError("approved target must differ from the current policy and match its exact snapshot")
             self._require_current_policy(valid_until, now or datetime.now(UTC))

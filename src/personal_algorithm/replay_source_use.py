@@ -21,6 +21,15 @@ _DIGEST = r"[0-9a-f]{64}"
 
 
 @dataclass(frozen=True, slots=True)
+class ActivationReview:
+    """Exact source membership, current derive decisions and earliest deadline."""
+
+    sources_sha256: str
+    activation_sha256: str
+    valid_until: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReplaySourceInput:
     kind: str
     source: str
